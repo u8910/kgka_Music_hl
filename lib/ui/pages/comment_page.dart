@@ -12,6 +12,61 @@ import '../widgets/app_section.dart';
 import '../widgets/retryable_network_image.dart';
 import '../widgets/toast.dart';
 
+/// 评论页过渡 v65: sheet-style slide-up over the player.
+/// Old route faded the page over an opaque black box: enter flashed
+/// black-then-content, exit faded to black then the player popped
+/// back suddenly. Now the route is non-opaque, the player stays
+/// visible (dimmed) underneath, and the comment page slides up
+/// from the bottom / slides back down on exit — continuous, no flash.
+PageRoute<void> _commentRoute(WidgetBuilder builder) {
+  return PageRouteBuilder<void>(
+    opaque: false,
+    barrierColor: Colors.transparent,
+    transitionDuration: const Duration(milliseconds: 420),
+    reverseTransitionDuration: const Duration(milliseconds: 360),
+    pageBuilder: (context, animation, secondaryAnimation) => builder(context),
+    transitionsBuilder: (context, animation, secondaryAnimation, child) {
+      final curved = CurvedAnimation(
+        parent: animation,
+        curve: const Cubic(.32, .72, 0, 1),
+        reverseCurve: const Cubic(.32, 0, .67, 0),
+      );
+      return Stack(
+        children: [
+          // Dim the player underneath in sync with the sheet.
+          FadeTransition(
+            opacity: Tween<double>(begin: 0, end: .45).animate(curved),
+            child: const ColoredBox(color: Colors.black),
+          ),
+          SlideTransition(
+            position: Tween<Offset>(
+              begin: const Offset(0, 1),
+              end: Offset.zero,
+            ).animate(curved),
+            child: DecoratedBox(
+              decoration: const BoxDecoration(
+                boxShadow: [
+                  BoxShadow(
+                    color: Color(0x66000000),
+                    blurRadius: 32,
+                    offset: Offset(0, -8),
+                  ),
+                ],
+              ),
+              child: ClipRRect(
+                borderRadius: const BorderRadius.vertical(
+                  top: Radius.circular(24),
+                ),
+                child: child,
+              ),
+            ),
+          ),
+        ],
+      );
+    },
+  );
+}
+
 /// 打开评论页的统一入口（播放页封面区、歌词页、更多菜单都走这里）。
 ///
 /// 目前支持酷狗与网易云两个来源，其它来源直接提示。
@@ -20,11 +75,9 @@ void openCommentPage(BuildContext context, Song song) {
     Toast.error('目前只支持查看酷狗 / 网易云评论');
     return;
   }
-  Navigator.of(context).push(
-    MaterialPageRoute<void>(
-      builder: (_) => CommentPage(subject: CommentSubject.song(song)),
-    ),
-  );
+  Navigator.of(
+    context,
+  ).push(_commentRoute((_) => CommentPage(subject: CommentSubject.song(song))));
 }
 
 /// 打开歌单评论页（`/comment/playlist`）。
@@ -80,11 +133,9 @@ void _openSubjectComments(
   required MusicApi api,
   required CommentSubject subject,
 }) {
-  Navigator.of(context).push(
-    MaterialPageRoute<void>(
-      builder: (_) => CommentPage(subject: subject, api: api),
-    ),
-  );
+  Navigator.of(
+    context,
+  ).push(_commentRoute((_) => CommentPage(subject: subject, api: api)));
 }
 
 /// 当前歌曲是否支持查看评论（酷狗 / 网易云）。

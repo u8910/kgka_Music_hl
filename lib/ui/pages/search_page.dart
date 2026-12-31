@@ -62,6 +62,7 @@ class _SearchPageState extends State<SearchPage> {
 
   List<SearchHotCategory> _hotCategories = const [];
   var _hotLoading = false;
+
   List<String> _suggestions = const [];
   bool _suggestLoading = false;
   List<Song> _results = const [];
@@ -149,7 +150,6 @@ class _SearchPageState extends State<SearchPage> {
     }
   }
 
-  /// 加载本地搜索历史。
   Future<void> _loadSearchHistory() async {
     final history = await _historyService.getHistory();
     if (mounted) setState(() => _searchHistory = history);
@@ -576,9 +576,8 @@ class _SearchPageState extends State<SearchPage> {
           titleSpacing: 4,
           title: DecoratedBox(
             decoration: BoxDecoration(
-              color: colorScheme.surface,
+              color: colorScheme.surfaceContainerHighest.withValues(alpha: .55),
               borderRadius: BorderRadius.circular(AppRadius.pill),
-              border: Border.all(color: colorScheme.outlineVariant),
             ),
             child: SizedBox(
               height: 42,
@@ -871,7 +870,7 @@ class _SearchPageState extends State<SearchPage> {
         );
       }
 
-      // 历史记录 + 热搜面板共存于一个可滚动列表
+      // 原版搜索首页：搜索历史 chips + 热搜分类榜单。
       return ListView(
         padding: const EdgeInsets.fromLTRB(18, 8, 18, 160),
         children: [
@@ -907,18 +906,16 @@ class _SearchPageState extends State<SearchPage> {
             ),
             const SizedBox(height: 24),
           ],
-          if (!_showHotSearch || _hotCategories.isEmpty)
-            const SizedBox.shrink()
-          else
-            // 热搜面板内部使用 Column + Expanded 结构，
-            // 这里用固定高度 SizedBox 提供布局边界。
-            SizedBox(
-              height: 550,
-              child: _HotSearchPanel(
-                categories: _hotCategories,
+          if (_showHotSearch)
+            for (final category in _hotCategories) ...[
+              AppSectionHeader(title: category.name),
+              const SizedBox(height: 4),
+              _CategoryKeywordList(
+                keywords: category.keywords,
                 onTap: _onKeywordTap,
               ),
-            ),
+              const SizedBox(height: 24),
+            ],
         ],
       );
     }
@@ -1229,129 +1226,6 @@ class _SkeletonBlock extends StatelessWidget {
   }
 }
 
-class _HotSearchPanel extends StatefulWidget {
-  const _HotSearchPanel({required this.categories, required this.onTap});
-
-  final List<SearchHotCategory> categories;
-  final ValueChanged<String> onTap;
-
-  @override
-  State<_HotSearchPanel> createState() => _HotSearchPanelState();
-}
-
-class _HotSearchPanelState extends State<_HotSearchPanel> {
-  late final PageController _pageController;
-  var _page = 0;
-  var _pageScrolling = false;
-
-  @override
-  void initState() {
-    super.initState();
-    _pageController = PageController();
-  }
-
-  @override
-  void dispose() {
-    _pageController.dispose();
-    super.dispose();
-  }
-
-  @override
-  Widget build(BuildContext context) {
-    final categories = widget.categories;
-    if (categories.isEmpty) return const SizedBox.shrink();
-
-    return Column(
-      crossAxisAlignment: CrossAxisAlignment.start,
-      children: [
-        Padding(
-          padding: const EdgeInsets.only(top: 8),
-          child: AppSectionHeader(title: '热搜'),
-        ),
-        const SizedBox(height: 12),
-        SizedBox(
-          height: 36,
-          child: ListView.separated(
-            scrollDirection: Axis.horizontal,
-            padding: EdgeInsets.zero,
-            itemCount: categories.length,
-            separatorBuilder: (_, _) => const SizedBox(width: 10),
-            itemBuilder: (context, index) {
-              final active = index == _page;
-              return _CategoryTab(
-                label: categories[index].name,
-                active: active,
-                onTap: () {
-                  _pageScrolling = true;
-                  _pageController.animateToPage(
-                    index,
-                    duration: const Duration(milliseconds: 260),
-                    curve: Curves.easeOutCubic,
-                  );
-                },
-              );
-            },
-          ),
-        ),
-        const SizedBox(height: 12),
-        Expanded(
-          child: NotificationListener<ScrollNotification>(
-            onNotification: (notification) {
-              if (notification is ScrollStartNotification) {
-                _pageScrolling = true;
-              } else if (notification is ScrollEndNotification) {
-                final page = (_pageController.page ?? _page.toDouble())
-                    .round()
-                    .clamp(0, categories.length - 1);
-                setState(() {
-                  _page = page;
-                  _pageScrolling = false;
-                });
-              }
-              return false;
-            },
-            child: PageView.builder(
-              controller: _pageController,
-              onPageChanged: (page) {
-                if (!_pageScrolling) setState(() => _page = page);
-              },
-              itemCount: categories.length,
-              itemBuilder: (context, index) {
-                return _CategoryKeywordList(
-                  keywords: categories[index].keywords,
-                  onTap: widget.onTap,
-                );
-              },
-            ),
-          ),
-        ),
-      ],
-    );
-  }
-}
-
-class _CategoryTab extends StatelessWidget {
-  const _CategoryTab({
-    required this.label,
-    required this.active,
-    required this.onTap,
-  });
-
-  final String label;
-  final bool active;
-  final VoidCallback onTap;
-
-  @override
-  Widget build(BuildContext context) {
-    return ChoiceChip(
-      label: Text(label),
-      selected: active,
-      onSelected: (_) => onTap(),
-      showCheckmark: false,
-    );
-  }
-}
-
 class _CategoryKeywordList extends StatelessWidget {
   const _CategoryKeywordList({required this.keywords, required this.onTap});
 
@@ -1361,73 +1235,68 @@ class _CategoryKeywordList extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final colorScheme = Theme.of(context).colorScheme;
-    return AppPanel(
-      padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
-      child: ListView.builder(
-        shrinkWrap: true,
-        physics: const NeverScrollableScrollPhysics(),
-        padding: EdgeInsets.zero,
-        itemCount: keywords.length,
-        itemBuilder: (context, index) {
-          final item = keywords[index];
-          final rank = index + 1;
-          return InkWell(
-            onTap: () => onTap(item.keyword),
-            child: Padding(
-              padding: const EdgeInsets.symmetric(vertical: 8),
-              child: Row(
-                children: [
-                  SizedBox(
-                    width: 28,
+    return ListView.builder(
+      shrinkWrap: true,
+      physics: const NeverScrollableScrollPhysics(),
+      padding: EdgeInsets.zero,
+      itemCount: keywords.length,
+      itemBuilder: (context, index) {
+        final item = keywords[index];
+        final rank = index + 1;
+        return InkWell(
+          onTap: () => onTap(item.keyword),
+          child: Padding(
+            padding: const EdgeInsets.symmetric(vertical: 8),
+            child: Row(
+              children: [
+                SizedBox(
+                  width: 28,
+                  child: Text(
+                    '$rank',
+                    textAlign: TextAlign.center,
+                    style: Theme.of(context).textTheme.bodyMedium?.copyWith(
+                      fontWeight: _rankWeight(rank),
+                      color: _rankColor(rank, colorScheme),
+                    ),
+                  ),
+                ),
+                const SizedBox(width: 12),
+                Expanded(
+                  child: Text(
+                    item.keyword,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: Theme.of(context).textTheme.bodyLarge?.copyWith(
+                      fontWeight: FontWeight.w600,
+                    ),
+                  ),
+                ),
+                if (rank <= 3 && item.reason != null && item.reason!.isNotEmpty)
+                  Container(
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 8,
+                      vertical: 3,
+                    ),
+                    decoration: BoxDecoration(
+                      color: _rankColor(
+                        rank,
+                        colorScheme,
+                      ).withValues(alpha: .14),
+                      borderRadius: BorderRadius.circular(AppRadius.xs),
+                    ),
                     child: Text(
-                      '$rank',
-                      textAlign: TextAlign.center,
-                      style: Theme.of(context).textTheme.bodyMedium?.copyWith(
-                        fontWeight: _rankWeight(rank),
+                      '热',
+                      style: Theme.of(context).textTheme.labelSmall?.copyWith(
                         color: _rankColor(rank, colorScheme),
+                        fontWeight: FontWeight.w800,
                       ),
                     ),
                   ),
-                  const SizedBox(width: 12),
-                  Expanded(
-                    child: Text(
-                      item.keyword,
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                      style: Theme.of(context).textTheme.bodyLarge?.copyWith(
-                        fontWeight: FontWeight.w600,
-                      ),
-                    ),
-                  ),
-                  if (rank <= 3 &&
-                      item.reason != null &&
-                      item.reason!.isNotEmpty)
-                    Container(
-                      padding: const EdgeInsets.symmetric(
-                        horizontal: 8,
-                        vertical: 3,
-                      ),
-                      decoration: BoxDecoration(
-                        color: _rankColor(
-                          rank,
-                          colorScheme,
-                        ).withValues(alpha: .14),
-                        borderRadius: BorderRadius.circular(AppRadius.xs),
-                      ),
-                      child: Text(
-                        '热',
-                        style: Theme.of(context).textTheme.labelSmall?.copyWith(
-                          color: _rankColor(rank, colorScheme),
-                          fontWeight: FontWeight.w800,
-                        ),
-                      ),
-                    ),
-                ],
-              ),
+              ],
             ),
-          );
-        },
-      ),
+          ),
+        );
+      },
     );
   }
 
@@ -1760,10 +1629,7 @@ class _SearchResults extends StatelessWidget {
               onTap: () => onPlay(song),
               child: AnimatedContainer(
                 duration: const Duration(milliseconds: 180),
-                padding: const EdgeInsets.symmetric(
-                  vertical: 9,
-                  horizontal: 8,
-                ),
+                padding: const EdgeInsets.symmetric(vertical: 9, horizontal: 8),
                 decoration: BoxDecoration(
                   color: active
                       ? activeColor.withValues(alpha: .08)
@@ -1781,8 +1647,9 @@ class _SearchResults extends StatelessWidget {
                             bottom: 5,
                             child: DecoratedBox(
                               decoration: BoxDecoration(
-                                color: Theme.of(context).colorScheme.surface
-                                    .withValues(alpha: .88),
+                                color: Theme.of(
+                                  context,
+                                ).colorScheme.surface.withValues(alpha: .88),
                                 borderRadius: BorderRadius.circular(
                                   AppRadius.sm,
                                 ),
@@ -1821,150 +1688,150 @@ class _SearchResults extends StatelessWidget {
                                         style: titleStyle,
                                       ),
                               ),
-                                  if (song.needsVip) ...[
-                                    const SizedBox(width: 6),
-                                    Container(
-                                      padding: const EdgeInsets.symmetric(
-                                        horizontal: 5,
-                                        vertical: 1,
-                                      ),
-                                      decoration: BoxDecoration(
-                                        color: colorScheme.error.withValues(
-                                          alpha: .16,
+                              if (song.needsVip) ...[
+                                const SizedBox(width: 6),
+                                Container(
+                                  padding: const EdgeInsets.symmetric(
+                                    horizontal: 5,
+                                    vertical: 1,
+                                  ),
+                                  decoration: BoxDecoration(
+                                    color: colorScheme.error.withValues(
+                                      alpha: .16,
+                                    ),
+                                    borderRadius: BorderRadius.circular(4),
+                                  ),
+                                  child: Text(
+                                    'VIP',
+                                    style: Theme.of(context)
+                                        .textTheme
+                                        .labelSmall
+                                        ?.copyWith(
+                                          color: colorScheme.error,
+                                          fontWeight: FontWeight.w800,
+                                          fontSize: 10,
                                         ),
-                                        borderRadius: BorderRadius.circular(4),
-                                      ),
-                                      child: Text(
-                                        'VIP',
-                                        style: Theme.of(context)
-                                            .textTheme
-                                            .labelSmall
-                                            ?.copyWith(
-                                              color: colorScheme.error,
-                                              fontWeight: FontWeight.w800,
-                                              fontSize: 10,
-                                            ),
-                                      ),
-                                    ),
-                                  ],
-                                ],
-                              ),
-                              const SizedBox(height: 4),
-                              Text(
-                                song.artist,
-                                maxLines: 1,
-                                overflow: TextOverflow.ellipsis,
-                                style: Theme.of(context).textTheme.bodyMedium
-                                    ?.copyWith(
-                                      color: active
-                                          ? activeColor.withValues(alpha: .72)
-                                          : colorScheme.onSurfaceVariant,
-                                      fontWeight: FontWeight.w500,
-                                      fontSize: 13,
-                                    ),
-                              ),
+                                  ),
+                                ),
+                              ],
                             ],
                           ),
-                        ),
-                        const SizedBox(width: 10),
-                        if (!isExternal)
-                          AnimatedBuilder(
-                            animation: auth,
-                            builder: (context, _) {
-                              final liked = isLiked(song);
-                              return IconButton(
-                                onPressed: () => onLikeTap(song),
-                                icon: Icon(
-                                  liked
-                                      ? Icons.favorite_rounded
-                                      : Icons.favorite_border_rounded,
-                                  color: liked
-                                      ? Colors.redAccent
-                                      : colorScheme.outline,
-                                  size: 27,
+                          const SizedBox(height: 4),
+                          Text(
+                            song.artist,
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: Theme.of(context).textTheme.bodyMedium
+                                ?.copyWith(
+                                  color: active
+                                      ? activeColor.withValues(alpha: .72)
+                                      : colorScheme.onSurfaceVariant,
+                                  fontWeight: FontWeight.w500,
+                                  fontSize: 13,
                                 ),
-                                visualDensity: VisualDensity.compact,
-                              );
-                            },
                           ),
-                        // 三点菜单对全部源开放：网易云歌曲自 PR #192 起可播
-                        // 可下载（wyy /song/url 解析），不再「仅支持播放」。
-                        // 收藏按钮保留仅酷狗：依赖酷狗账号收藏体系。
-                        IconButton(
-                          tooltip: '更多',
-                          onPressed: () {
-                            showSongActionSheet(
-                              context: context,
-                              song: song,
-                              actions: [
-                                SongSheetAction(
-                                  icon: Icons.queue_music_rounded,
-                                  title: '下一首播放',
-                                  onTap: () => addSongToQueueWithFeedback(
-                                    context: context,
-                                    player: player,
-                                    song: song,
-                                  ),
-                                ),
-                                if (!isExternal) ...[
-                                  SongSheetAction(
-                                    icon: Icons.playlist_add_rounded,
-                                    title: '添加到歌单',
-                                    onTap: () => showAddToPlaylistSheet(
-                                      context: context,
-                                      auth: auth,
-                                      song: song,
-                                    ),
-                                  ),
-                                  SongSheetAction(
-                                    icon: Icons.person_rounded,
-                                    title: '查看歌手',
-                                    onTap: () => onViewArtist(song),
-                                  ),
-                                ],
-                                SongSheetAction(
-                                  icon: Icons.info_outline_rounded,
-                                  title: '详细信息',
-                                  subtitle: '专辑、发行日期、时长、音源',
-                                  onTap: () => openSongDetailPage(
-                                    context,
-                                    song,
-                                    api: player.api,
-                                    auth: auth,
-                                    player: player,
-                                  ),
-                                ),
-                                if (player.downloadController != null)
-                                  SongSheetAction(
-                                    icon:
-                                        player.downloadController!.isDownloaded(
-                                          song,
-                                        )
-                                        ? Icons.download_done_rounded
-                                        : Icons.download_rounded,
-                                    title:
-                                        player.downloadController!.isDownloaded(
-                                          song,
-                                        )
-                                        ? '已下载'
-                                        : '下载',
-                                    onTap: () => player.downloadController!
-                                        .download(song, player.downloadQuality),
-                                  ),
-                              ],
-                            );
-                          },
-                          icon: const Icon(Icons.more_horiz_rounded),
-                          visualDensity: VisualDensity.compact,
-                        ),
-                      ],
+                        ],
+                      ),
                     ),
-                  ),
-                );
-              },
+                    const SizedBox(width: 10),
+                    if (!isExternal)
+                      AnimatedBuilder(
+                        animation: auth,
+                        builder: (context, _) {
+                          final liked = isLiked(song);
+                          return IconButton(
+                            onPressed: () => onLikeTap(song),
+                            icon: Icon(
+                              liked
+                                  ? Icons.favorite_rounded
+                                  : Icons.favorite_border_rounded,
+                              color: liked
+                                  ? Colors.redAccent
+                                  : colorScheme.outline,
+                              size: 27,
+                            ),
+                            visualDensity: VisualDensity.compact,
+                          );
+                        },
+                      ),
+                    // 三点菜单对全部源开放：网易云歌曲自 PR #192 起可播
+                    // 可下载（wyy /song/url 解析），不再「仅支持播放」。
+                    // 收藏按钮保留仅酷狗：依赖酷狗账号收藏体系。
+                    IconButton(
+                      tooltip: '更多',
+                      onPressed: () {
+                        showSongActionSheet(
+                          context: context,
+                          song: song,
+                          actions: [
+                            SongSheetAction(
+                              icon: Icons.queue_music_rounded,
+                              title: '下一首播放',
+                              onTap: () => addSongToQueueWithFeedback(
+                                context: context,
+                                player: player,
+                                song: song,
+                              ),
+                            ),
+                            if (!isExternal) ...[
+                              SongSheetAction(
+                                icon: Icons.playlist_add_rounded,
+                                title: '添加到歌单',
+                                onTap: () => showAddToPlaylistSheet(
+                                  context: context,
+                                  auth: auth,
+                                  song: song,
+                                ),
+                              ),
+                              SongSheetAction(
+                                icon: Icons.person_rounded,
+                                title: '查看歌手',
+                                onTap: () => onViewArtist(song),
+                              ),
+                            ],
+                            SongSheetAction(
+                              icon: Icons.info_outline_rounded,
+                              title: '详细信息',
+                              subtitle: '专辑、发行日期、时长、音源',
+                              onTap: () => openSongDetailPage(
+                                context,
+                                song,
+                                api: player.api,
+                                auth: auth,
+                                player: player,
+                              ),
+                            ),
+                            if (player.downloadController != null)
+                              SongSheetAction(
+                                icon:
+                                    player.downloadController!.isDownloaded(
+                                      song,
+                                    )
+                                    ? Icons.download_done_rounded
+                                    : Icons.download_rounded,
+                                title:
+                                    player.downloadController!.isDownloaded(
+                                      song,
+                                    )
+                                    ? '已下载'
+                                    : '下载',
+                                onTap: () => player.downloadController!
+                                    .download(song, player.downloadQuality),
+                              ),
+                          ],
+                        );
+                      },
+                      icon: const Icon(Icons.more_horiz_rounded),
+                      visualDensity: VisualDensity.compact,
+                    ),
+                  ],
+                ),
+              ),
             );
           },
         );
+      },
+    );
   }
 }
 
