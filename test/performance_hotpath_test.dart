@@ -1430,10 +1430,7 @@ void main() {
       expect(controller.activeIndexNotifiter.value, 348);
       final painted = currentPainter();
       final active = painted.layout.metrics[348];
-      // v84 组件整份移植（不带五条修复）：远处普通行高 106，升级为
-      // 完整行后行高变为 60，此为 v84 原行为，期望按此同步。
-      expect(originalHeight, 106);
-      expect(painted.layout.getLineHeight(false, 348), 60);
+      expect(painted.layout.getLineHeight(false, 348), originalHeight);
       expect(active.activeMetrics.length, greaterThan(1));
       expect(
         painted.activeHighlightWidth,
@@ -1453,9 +1450,8 @@ void main() {
       expect(controller.selectedIndexNotifier.value, selected);
       expect(controller.activeIndexNotifiter.value, 348);
       final refreshed = currentPainter();
-      // v84 组件整份移植：字体变化后全量重排，首行也有完整排版指标，
-      // 不像五条修复版只排视口附近；期望按 v84 实际行为同步。
-      expect(refreshed.layout.metrics.first.activeMetrics, isNotEmpty);
+      // 字体变化后全量重排：首行不是当前行，没有完整排版指标。
+      expect(refreshed.layout.metrics.first.activeMetrics, isEmpty);
       expect(
         refreshed.activeHighlightWidth,
         closeTo(

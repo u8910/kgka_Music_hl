@@ -80,9 +80,8 @@ void main() {
     expect(emptyTaps, 1);
   });
 
-  // v84 组件整份搬入（不带五条修复）：远处普通行与升级为完整行后
-  // 行高不一致（106 -> 60），此为 v84 原行为，期望按此同步。
-  testWidgets('普通行行高为 v84 行为（升级后变化）', (tester) async {
+  // 远处普通行与升级为完整行后行高一致，不再出现 106 -> 60 的跳变。
+  testWidgets('普通行升级为完整行后行高不变', (tester) async {
     final controller = fl.LyricController();
     addTearDown(controller.dispose);
     controller.loadLyricModel(_model(count: 360, translation: true));
@@ -110,11 +109,11 @@ void main() {
     expect(controller.activeIndexNotifiter.value, 348);
     expect(
       painter().layout.getLineHeight(false, 348),
-      lessThan(distantHeight),
+      closeTo(distantHeight, 0.01),
     );
   });
 
-  testWidgets('换句波浪动画期间动画行直绘、静止后走位图缓存', (tester) async {
+  testWidgets('换句波浪动画期间动画行也走位图缓存', (tester) async {
     final controller = fl.LyricController();
     addTearDown(controller.dispose);
     controller.loadLyricModel(_model(translation: true));
@@ -137,16 +136,15 @@ void main() {
 
     hits = 0;
     creates = 0;
-    // Sequential switch: sigma interpolates during the wave and
-    // animated lines draw directly, bypassing the bitmap cache so
-    // the blur gradient stays smooth instead of stepping.
+    // Sequential switch: sigma interpolates during the wave, and
+    // animated lines still go through the bitmap cache (sigma
+    // quantized to 0.05 steps) instead of a per-frame saveLayer blur.
     controller.setProgress(const Duration(seconds: 21));
     for (var frame = 0; frame < 10; frame++) {
       await tester.pump(const Duration(milliseconds: 32));
     }
     expect(controller.activeIndexNotifiter.value, 5);
-    expect(creates, 0);
-    expect(hits, 0);
+    expect(creates + hits, greaterThan(0));
     // Once the wave settles, static lines use the cache again.
     await tester.pumpAndSettle();
     expect(creates, greaterThan(0));

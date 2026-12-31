@@ -34,7 +34,6 @@ class BlurredLyricView extends StatefulWidget {
     this.style,
     this.maxBlurSigma = 6.0,
     this.blurStep = 1.4,
-    this.fadeBottomInsetListenable,
     this.fadeTopInsetListenable,
   });
 
@@ -45,8 +44,7 @@ class BlurredLyricView extends StatefulWidget {
   /// True between a tap-a-line / pill tap and the seek landing.
   /// Only widens animation eligibility and suppresses the
   /// snap-back-to-old-line scroll on stopSelection; it never
-  /// touches progress/active-index state (the v18 optimistic
-  /// setProgress + stale-ticker suppression corrupted both).
+  /// touches progress/active-index state.
   final bool Function()? isTapJumpPending;
   final VoidCallback? onTapJumpConsumed;
 
@@ -54,7 +52,7 @@ class BlurredLyricView extends StatefulWidget {
   /// becomes visible: the active index may jump from a stale line
   /// straight to the current one, and that change must land at the
   /// anchor instantly instead of scrolling top-to-bottom through
-  /// every line in between (v52 user video).
+  /// every line in between.
   final bool Function()? isSnapPending;
   final VoidCallback? onSnapConsumed;
 
@@ -70,17 +68,7 @@ class BlurredLyricView extends StatefulWidget {
   /// 每远离当前行一行时增加的模糊强度。
   final double blurStep;
 
-  /// v83: px clipped off the viewport bottom by the caller
-  /// (default lyric mode). The bottom fade ends at the visible
-  /// clip edge instead of the hidden viewport bottom, so lines
-  /// dissolve before the boundary instead of being cut by it.
-  /// Fullscreen passes 0 / null and is unchanged.
-  final ValueListenable<double>? fadeBottomInsetListenable;
-
-  /// v84: px clipped off the viewport top by the caller
-  /// (default lyric mode moves its top boundary down a bit).
-  /// The top fade starts at that visible clip edge instead of
-  /// the viewport top. Fullscreen settles at 0, unchanged.
+  /// 顶部可见裁切边（px）：顶部渐隐从这里开始，而不是视口顶边。
   final ValueListenable<double>? fadeTopInsetListenable;
 
   /// 仅用于 Debug/测试观测绘制次数与模糊缓存命中，Release/Profile 中完全剥离。
@@ -141,9 +129,8 @@ class _BlurredLyricViewState extends State<BlurredLyricView>
   Duration? _pinnedSelectedTime;
   late final AnimationController _fling;
   late final AnimationController _wave;
-  Timer? _pendingScroll;
   _WaveParams? _waveParams;
-  // v21: the wave itself drives scrollY from the offset captured
+  // The wave itself drives scrollY from the offset captured
   // BEFORE the index change to the target offset. Previously a
   // Timer + the mixin's scroll tween did it, and any intervening
   // stopSelection/layout recompute could snap scrollY straight to
@@ -157,6 +144,11 @@ class _BlurredLyricViewState extends State<BlurredLyricView>
   late Listenable _staticRepaintListenable;
   late Listenable _activeRepaintListenable;
   final _StyledTextPainterCache _textPainterCache = _StyledTextPainterCache();
+
+  // 每行最近一次作为当前行时的高亮宽度（实例级）：活动层每帧只写
+  // 自己的 index，静态层随后绘制离场行时读它自己那条，不会被新当前
+  // 行覆盖；切歌/重置时清空。
+  final Map<int, double> _lastHighlightWidths = {};
   final _BlurredLineImageCache _blurCache = _BlurredLineImageCache();
   final _FadeShaderCache _fadeShaderCache = _FadeShaderCache();
 
@@ -177,10 +169,16 @@ class _BlurredLyricViewState extends State<BlurredLyricView>
       LyricEvent.stopSelection,
       (_) => _abortSelection(updateScroll: true),
     );
-    _unregisterReset = controller.registerEvent(
-      LyricEvent.reset,
-      (_) => _abortSelection(updateScroll: false),
-    );
+    _unregisterReset = controller.registerEvent(LyricEvent.reset, (_) {
+      // 切歌/重载歌词：清空高亮宽度、无条件取消波浪并复位行号，
+      // 避免旧波浪按旧目标继续滚、以及新曲首句被当成跨行跳转。
+      _lastHighlightWidths.clear();
+      _cancelWave();
+      _lastActiveIndex = -1;
+      _snapEnterIndex = null;
+      widget.onTapJumpConsumed?.call();
+      _abortSelection(updateScroll: false);
+    });
   }
 
   void _rebuildRepaintListenables() {
@@ -189,7 +187,6 @@ class _BlurredLyricViewState extends State<BlurredLyricView>
       scrollYNotifier,
       controller.isSelectingNotifier,
       _wave,
-      ?widget.fadeBottomInsetListenable,
       ?widget.fadeTopInsetListenable,
     ]);
     _activeRepaintListenable = Listenable.merge([
@@ -198,7 +195,6 @@ class _BlurredLyricViewState extends State<BlurredLyricView>
       scrollYNotifier,
       controller.isSelectingNotifier,
       _wave,
-      ?widget.fadeBottomInsetListenable,
       ?widget.fadeTopInsetListenable,
     ]);
   }
@@ -206,7 +202,6 @@ class _BlurredLyricViewState extends State<BlurredLyricView>
   @override
   void dispose() {
     _resume?.cancel();
-    _pendingScroll?.cancel();
     _wave.dispose();
     _unregisterStopSelection();
     _unregisterReset();
@@ -222,8 +217,6 @@ class _BlurredLyricViewState extends State<BlurredLyricView>
   }
 
   void _cancelWave() {
-    _pendingScroll?.cancel();
-    _pendingScroll = null;
     _wave.stop();
     _waveParams = null;
     _waveScrollDelta = 0;
@@ -263,8 +256,6 @@ class _BlurredLyricViewState extends State<BlurredLyricView>
       return;
     }
     _snapEnterIndex = null;
-    _pendingScroll?.cancel();
-    _pendingScroll = null;
     final sequential = index == prev + 1;
     // Sequential switch AND tap-a-line / seek jumps both get the
     // Salt choreography (enter de-blurs + grows, exit highlight
@@ -273,11 +264,9 @@ class _BlurredLyricViewState extends State<BlurredLyricView>
     // de-blur hold, and its wave amplitude is capped so a far jump
     // does not stretch line spacing by the whole scroll delta.
     final tapJump = widget.isTapJumpPending?.call() ?? false;
-    // v20 regression fix: v18 wrote
-    //   (isTapSeeking?.call() ?? (!selecting && dragScrollY == null))
-    // Since the callback was always provided, normal playback
-    // (not tap-seeking) evaluated to false and the whole Salt
-    // choreography never ran. Eligibility is an OR, not a ??.
+    // Eligibility is an OR, not a ??: with a `??` fallback the
+    // always-provided callback would short-circuit normal playback
+    // to false and the whole Salt choreography would never run..
     final animated =
         style.enableSwitchAnimation &&
         prev >= 0 &&
@@ -479,16 +468,36 @@ class _BlurredLyricViewState extends State<BlurredLyricView>
         continue;
       }
       final metric = l.metrics[index];
-      final textWidth = math.max(
-        index == activeIndex ? metric.activeWidth : metric.width,
-        metric.translationWidth,
-      );
-      if (textWidth <= 0) continue;
-      // Salt-style: tapping anywhere on a lyric row (full width,
-      // not just the glyphs) seeks to that line. Only taps above
-      // the first / below the last visible row fall through to
-      // onEmptyTap (back to cover page).
-      if (x >= 0 && x <= padLeft + lyricSize.width) {
+      // Text hot zone only: the drawn glyphs (main line scaled to
+      // its on-screen size, plus translation), honoring content
+      // alignment. A tap on the blank area right of a short line
+      // must fall through to onEmptyTap (toggle controls / resume
+      // following), not seek to that line.
+      final drawnMainWidth = index == activeIndex
+          ? metric.activeWidth
+          : metric.activeWidth * _fontRatio(l);
+      if (drawnMainWidth <= 0 && metric.translationWidth <= 0) continue;
+      final mainLeft =
+          padLeft +
+          _LyricDrawHelper.calcContentAlignOffset(
+            l,
+            metric.activeWidth,
+            lyricSize.width,
+          );
+      var hotLeft = mainLeft;
+      var hotRight = mainLeft + drawnMainWidth;
+      if (metric.translationWidth > 0) {
+        final transLeft =
+            padLeft +
+            _LyricDrawHelper.calcContentAlignOffset(
+              l,
+              metric.translationWidth,
+              lyricSize.width,
+            );
+        hotLeft = math.min(hotLeft, transLeft);
+        hotRight = math.max(hotRight, transLeft + metric.translationWidth);
+      }
+      if (x >= hotLeft && x <= hotRight) {
         controller.notifyEvent(LyricEvent.tapLine, index);
         return;
       }
@@ -543,14 +552,19 @@ class _BlurredLyricViewState extends State<BlurredLyricView>
 
   @override
   void systemFontsDidChange() {
-    if (layout != null) computeLyricLayout();
+    if (layout != null) {
+      // 字体变化不改变 viewSize，高度复用短路会吞掉这次刷新；
+      // 置空模型强制全量重排。
+      _layoutModel = null;
+      computeLyricLayout();
+    }
   }
 
   @override
   void computeLyricLayout() {
     final model = controller.lyricNotifier.value;
     if (model == null) return;
-    // v59 perf: line metrics depend only on width (wrapping), never
+    // Line metrics depend only on width (wrapping), never
     // on height. The fullscreen height-collapse resizes this view
     // every swipe frame; re-measuring every line and clearing the
     // blur/text caches per frame was the frame-drop source. On a
@@ -573,6 +587,7 @@ class _BlurredLyricViewState extends State<BlurredLyricView>
       return;
     }
     _layoutModel = model;
+    _lastHighlightWidths.clear();
     final active = controller.activeIndexNotifiter.value;
     final result = LyricLayout.compute(LyricModel(lines: []), style, lyricSize);
     for (var i = 0; i < model.lines.length; i++) {
@@ -671,8 +686,6 @@ class _BlurredLyricViewState extends State<BlurredLyricView>
   @override
   void didUpdateWidget(covariant BlurredLyricView oldWidget) {
     if (widget.controller != oldWidget.controller ||
-        widget.fadeBottomInsetListenable !=
-            oldWidget.fadeBottomInsetListenable ||
         widget.fadeTopInsetListenable != oldWidget.fadeTopInsetListenable) {
       _rebuildRepaintListenables();
     }
@@ -836,9 +849,8 @@ class _BlurredLyricViewState extends State<BlurredLyricView>
                       devicePixelRatio: dpr,
                       blurCache: _blurCache,
                       textPainterCache: _textPainterCache,
+                      highlightWidths: _lastHighlightWidths,
                       fadeShaderCache: _fadeShaderCache,
-                      fadeBottomInsetListenable:
-                          widget.fadeBottomInsetListenable,
                       fadeTopInsetListenable: widget.fadeTopInsetListenable,
                       onShowLineRectsChange: _handleShowLineRectsChange,
                       onAnchorIndexChange: _handleAnchorIndexChange,
@@ -864,9 +876,8 @@ class _BlurredLyricViewState extends State<BlurredLyricView>
                       style: style,
                       devicePixelRatio: dpr,
                       textPainterCache: _textPainterCache,
+                      highlightWidths: _lastHighlightWidths,
                       fadeShaderCache: _fadeShaderCache,
-                      fadeBottomInsetListenable:
-                          widget.fadeBottomInsetListenable,
                       fadeTopInsetListenable: widget.fadeTopInsetListenable,
                     ),
                     size: lyricSize,
@@ -889,16 +900,16 @@ class _BlurredLyricViewState extends State<BlurredLyricView>
   }
 }
 
-/// v13 unified font size (Salt-like): every line is laid out and
+/// Unified font size (Salt-like): every line is laid out and
 /// wrapped at ONE base size (activeStyle, only 10% above textStyle),
 /// and non-current lines are drawn scaled by _fontRatio (~0.909).
 /// Slot height is uniform and never changes during a switch: base
-/// slot = drawn non-current height (v9 spacing, lineGap unchanged).
+/// slot = drawn non-current height (lineGap unchanged).
 /// The current line's drawn excess over its slot is
 /// (1-ratio)*activeHeight (~3.7px per wrapped line, portrait),
 /// center-anchored in handleSwitchAnimation so at most half of it
 /// reaches into the lineGap on either side: no overlap, and no
-/// dynamic slot-height logic (the v8-v11 overlap/flash source).
+/// dynamic slot-height logic (the overlap/flash source).
 double _fontRatio(LyricLayout layout) {
   final activeFont = layout.style.activeStyle.fontSize ?? 0;
   final normalFont = layout.style.textStyle.fontSize ?? 0;
@@ -952,42 +963,34 @@ class _NormalLine extends LineMetrics {
   _NormalLine(
     LyricLine line,
     TextPainter main,
+    TextPainter activeMain,
     TextPainter translation,
-    this._style,
-    this._maxWidth,
+    this._activeSize,
   ) : super(
         line: line,
+        // Normal metrics come from the textStyle painter, exactly
+        // like flutter_lyric's full LineMetrics, so line height
+        // does not change when a line is later upgraded to full
+        // metrics. The active-size painter is pre-wrapped so
+        // growing to current never adds a line; it is drawn
+        // scaled down for non-current lines.
         width: main.width,
         height: main.height,
         translationWidth: line.translation == null ? 0 : translation.width,
         translationHeight: line.translation == null ? 0 : translation.height,
         textPainter: main,
         translationTextPainter: translation,
-        // 普通行只持有正文和译文，不创建两份额外的遮罩。
+        // 普通行不创建两份额外的遮罩，遮罩别名到放大正文。
         activeWidth: 0,
         activeHeight: 0,
-        activeTextPainter: main,
-        textMaskPainter: main,
-        activeMaskPainter: main,
+        activeTextPainter: activeMain,
+        textMaskPainter: activeMain,
+        activeMaskPainter: activeMain,
         metrics: const [],
         activeMetrics: const [],
       );
 
-  final LyricStyle _style;
-  final double _maxWidth;
-
-  // 静态行进入视口时只需放大后的尺寸来确定模糊和渐隐边界。
-  late final Size _activeSize = _measureActiveSize();
-  Size _measureActiveSize() {
-    final painter = TextPainter(
-      text: TextSpan(text: line.text, style: _style.activeStyle),
-      textAlign: _style.lineTextAlign,
-      textDirection: TextDirection.ltr,
-    )..layout(maxWidth: _maxWidth);
-    final size = painter.size;
-    painter.dispose();
-    return size;
-  }
+  final Size _activeSize;
 
   @override
   double get activeWidth => _activeSize.width;
@@ -1009,17 +1012,18 @@ class _NormalLine extends LineMetrics {
       return painter;
     }
 
-    return _NormalLine(
-      line,
+    final activeMain = measure(
+      line.text,
       // Pre-wrap at active size (normal color): growing to
       // current never adds a line; drawn scaled down.
-      measure(
-        line.text,
-        style.activeStyle.copyWith(color: style.textStyle.color),
-      ),
+      style.activeStyle.copyWith(color: style.textStyle.color),
+    );
+    return _NormalLine(
+      line,
+      measure(line.text, style.textStyle),
+      activeMain,
       measure(line.translation, style.translationStyle),
-      style,
-      layout.viewSize.width,
+      activeMain.size,
     );
   }
 }
@@ -1033,8 +1037,8 @@ void _disposeLayoutPainters(LyricLayout? prev, LyricLayout? next) {
 
 void _disposeMetric(LineMetrics metric) {
   metric.textPainter.dispose();
+  metric.activeTextPainter.dispose();
   if (metric is! _NormalLine) {
-    metric.activeTextPainter.dispose();
     metric.textMaskPainter.dispose();
     metric.activeMaskPainter.dispose();
   }
@@ -1083,7 +1087,6 @@ bool _stylesEquivalent(LyricStyle? a, LyricStyle? b) {
 _resolveFadeFractions(
   FadeRange? fadeRange,
   double height, {
-  double bottomInsetPx = 0,
   double topInsetPx = 0,
 }) {
   if (fadeRange == null || height <= 0) return null;
@@ -1093,10 +1096,9 @@ _resolveFadeFractions(
   if (bottom > 1) bottom = bottom / height;
   top = top.clamp(0.0, 1.0).toDouble();
   bottom = bottom.clamp(0.0, 1.0).toDouble();
-  // v83: bottom fade ends at the visible clip edge (height -
-  // inset), not the hidden viewport bottom.
-  final bottomEnd = (1 - bottomInsetPx / height).clamp(0.0, 1.0).toDouble();
-  // v84: top fade starts at the visible clip edge (top inset),
+  // 底部没有裁切，渐隐落在视口底边。
+  const bottomEnd = 1.0;
+  // Top fade starts at the visible clip edge (top inset),
   // so the default-mode top boundary sits lower.
   final topStart = (topInsetPx / height).clamp(0.0, 1.0).toDouble();
   if (top <= 0 && bottom <= 0) return null;
@@ -1312,7 +1314,7 @@ class _BlurredLineImageCache {
     // cleared on any parent rebuild, and lines flipped between
     // cached bitmaps and direct blur for a frame (occasional
     // slight flicker). Compare by value instead.
-    // v59: a height-only resize creates a new LyricLayout wrapping
+    // A height-only resize creates a new LyricLayout wrapping
     // the SAME metrics; keying on layout identity cleared every
     // blurred bitmap each swipe frame. Key on metrics identity.
     final sameMetrics =
@@ -1435,22 +1437,40 @@ class _BlurredLineImageCache {
 }
 
 class _LyricDrawHelper {
-  // Last karaoke highlight width of the active line, so the exit
-  // line keeps exactly that highlight (fading) instead of jumping
-  // to full-line white at the switch (flash).
-  static int lastHighlightIndex = -1;
-  static double lastHighlightWidth = 0;
   static final Paint _layerPaint = Paint();
   static final Paint _indicatorPaint = Paint()
     ..color = Colors.white.withValues(alpha: 0.85);
   static final Map<int, Paint> _blurPaintCache = {};
+
+  static const int _maxCachedPaints = 256;
+
+  /// 动画中间态会产生大量 sigma/alpha 组合：带上限的 LRU，命中后移到
+  /// 队尾，超限淘汰最旧，避免 static 缓存无限增长。
+  static Paint _boundedPaint(
+    Map<int, Paint> cache,
+    int key,
+    Paint Function() create,
+  ) {
+    final hit = cache.remove(key);
+    if (hit != null) {
+      cache[key] = hit;
+      return hit;
+    }
+    final paint = create();
+    cache[key] = paint;
+    while (cache.length > _maxCachedPaints) {
+      cache.remove(cache.keys.first);
+    }
+    return paint;
+  }
 
   static Paint blurPaintFor(double sigma) {
     // 0.01 steps: blur must change gradually every frame, 0.25
     // steps were visible as sudden jumps.
     final q = (sigma * 100).round() / 100;
     final key = (q * 100).round();
-    return _blurPaintCache.putIfAbsent(
+    return _boundedPaint(
+      _blurPaintCache,
       key,
       () => Paint()..imageFilter = ui.ImageFilter.blur(sigmaX: q, sigmaY: q),
     );
@@ -1477,8 +1497,10 @@ class _LyricDrawHelper {
   static Paint blurAlphaPaintFor(double sigma, double alpha) {
     final q = (sigma * 100).round() / 100;
     final a = (alpha.clamp(0.0, 1.0) * 100).round() / 100;
-    final key = (q * 100).round() * 100 + (a * 100).round();
-    return _blurAlphaPaintCache.putIfAbsent(
+    // alpha 满档 100 不能与下一档 sigma 的 0 档撞键：按 101 进制编码。
+    final key = (q * 100).round() * 101 + (a * 100).round();
+    return _boundedPaint(
+      _blurAlphaPaintCache,
       key,
       () => Paint()
         ..imageFilter = ui.ImageFilter.blur(sigmaX: q, sigmaY: q)
@@ -1524,7 +1546,7 @@ class _LyricDrawHelper {
     }
 
     final transX = calcTranslateX(painter.width);
-    // v13: unified layout size, visual scale only. Non-current
+    // Unified layout size, visual scale only. Non-current
     // lines draw at ratio (~0.909, exactly slot height); the
     // current line draws at 1.0, i.e. 10% larger, center-anchored
     // so its small excess over the slot splits into the lineGap
@@ -1715,6 +1737,7 @@ class _LyricDrawHelper {
     required bool isSelecting,
     required bool isInAnchorArea,
     required _StyledTextPainterCache textPainterCache,
+    required Map<int, double> highlightWidths,
     _SwitchChoreo? choreo,
   }) {
     final isActive = playIndex == index;
@@ -1806,8 +1829,7 @@ class _LyricDrawHelper {
     );
     mainPainter.paint(canvas, Offset.zero);
     if (isActive) {
-      lastHighlightIndex = index;
-      lastHighlightWidth = metric.words?.isNotEmpty == true
+      highlightWidths[index] = metric.words?.isNotEmpty == true
           ? activeHighlightWidth
           : double.infinity;
       drawHighlight(
@@ -1838,9 +1860,7 @@ class _LyricDrawHelper {
         isSelecting,
         isExitSwitching ? metric.activeMaskPainter : metric.textMaskPainter,
         isExitSwitching ? metric.activeMetrics : metric.metrics,
-        highlightTotalWidth: lastHighlightIndex == index
-            ? lastHighlightWidth
-            : double.infinity,
+        highlightTotalWidth: highlightWidths[index] ?? double.infinity,
         animationOpacity: highlightOpacity,
       );
     }
@@ -1989,7 +2009,7 @@ class _WaveParams {
   final int scrollMs;
   final int scrollStartMs;
 
-  // v25 wave shape (Salt comparison): lines below the current one
+  // Wave shape (Salt comparison): lines below the current one
   // move together as a group with only a slight lag, not one by
   // one. The old linear 80ms/line stagger spread the lines below
   // over 160-560ms, so each started visibly after the one above.
@@ -2140,8 +2160,8 @@ class _StaticBlurredLinesPainter extends CustomPainter {
     required this.devicePixelRatio,
     required this.blurCache,
     required this.textPainterCache,
+    required this.highlightWidths,
     required this.fadeShaderCache,
-    this.fadeBottomInsetListenable,
     this.fadeTopInsetListenable,
     required this.onShowLineRectsChange,
     required this.onAnchorIndexChange,
@@ -2161,8 +2181,8 @@ class _StaticBlurredLinesPainter extends CustomPainter {
   final double devicePixelRatio;
   final _BlurredLineImageCache blurCache;
   final _StyledTextPainterCache textPainterCache;
+  final Map<int, double> highlightWidths;
   final _FadeShaderCache fadeShaderCache;
-  final ValueListenable<double>? fadeBottomInsetListenable;
   final ValueListenable<double>? fadeTopInsetListenable;
   final void Function(Map<int, Rect>) onShowLineRectsChange;
   final void Function(int) onAnchorIndexChange;
@@ -2203,6 +2223,7 @@ class _StaticBlurredLinesPainter extends CustomPainter {
         isSelecting: selecting,
         isInAnchorArea: inAnchor,
         textPainterCache: textPainterCache,
+        highlightWidths: highlightWidths,
         choreo: choreo,
       );
     }
@@ -2318,17 +2339,15 @@ class _StaticBlurredLinesPainter extends CustomPainter {
       // Far-line blur during a sequential switch: sigma used to
       // step instantly when playIndex incremented (distance changes
       // by one for every far line in the same frame) -> flash.
-      // v12 cross-faded old/new bitmaps (srcOver old at 1-p, plus
-      // new at p): background leaked through the text by
+      // Cross-fading old/new bitmaps (srcOver old at 1-p, plus
+      // new at p) leaked the background through the text by
       // (1-a*(1-p)) instead of (1-a), so every far line looked
       // veiled/masked during the switch. Instead interpolate sigma
-      // itself and draw ONE bitmap at full alpha; the cache
-      // (v15: exact sigma direct draw while animating, see below)
-      // brightness/alpha stay exact (single draw, no overlay).
+      // itself and draw ONE bitmap at full alpha: brightness/alpha
+      // stay exact (single draw, no overlay).
       final focusP = choreo == null
           ? 1.0
           : waveParams!.focusProgress(waveAnimation.value);
-      var sigmaAnimating = false;
       if (choreo != null && focusP < 1.0) {
         final oldDistance = (index - waveParams!.exitIndex).abs();
         final sigmaOld = _blurSigmaForDistance(
@@ -2338,19 +2357,18 @@ class _StaticBlurredLinesPainter extends CustomPainter {
         );
         if ((sigmaOld - sigma).abs() > 0.01) {
           sigma = sigmaOld + (sigma - sigmaOld) * focusP;
-          sigmaAnimating = true;
         }
         final alphaOld = _blurAlphaForDistance(oldDistance);
         if ((alphaOld - lineAlpha).abs() > 0.01) {
           lineAlpha = alphaOld + (lineAlpha - alphaOld) * focusP;
-          sigmaAnimating = true;
         }
       }
-      // While sigma is animating, draw directly with the exact
-      // sigma (fall through to saveLayer below): cached bitmaps at
-      // quantized sigma made the blur change in sudden steps
-      // instead of a smooth gradient. Steady lines keep the cache.
-      final cached = sigmaAnimating ? null : obtainSigma(sigma);
+      // Animated sigma also goes through the bitmap cache: the
+      // cache quantizes sigma to 0.05 steps, fine enough that the
+      // blur gradient shows no visible stepping, while most frames
+      // hit an existing bitmap instead of re-running a saveLayer
+      // blur for every far line.
+      final cached = obtainSigma((sigma * 20).round() / 20);
       if (cached != null) {
         canvas.drawImageRect(
           cached.image,
@@ -2484,7 +2502,6 @@ class _StaticBlurredLinesPainter extends CustomPainter {
     final fade = _resolveFadeFractions(
       style.fadeRange,
       size.height,
-      bottomInsetPx: fadeBottomInsetListenable?.value ?? 0,
       topInsetPx: fadeTopInsetListenable?.value ?? 0,
     );
     if (fade == null) {
@@ -2618,7 +2635,6 @@ class _StaticBlurredLinesPainter extends CustomPainter {
         oldDelegate.blurStep != blurStep ||
         !identical(oldDelegate.waveParams, waveParams) ||
         oldDelegate.devicePixelRatio != devicePixelRatio ||
-        oldDelegate.fadeBottomInsetListenable != fadeBottomInsetListenable ||
         oldDelegate.fadeTopInsetListenable != fadeTopInsetListenable) {
       return true;
     }
@@ -2648,8 +2664,8 @@ class _ActiveLyricPainter extends LyricPainter {
     required super.style,
     required this.devicePixelRatio,
     required this.textPainterCache,
+    required this.highlightWidths,
     required this.fadeShaderCache,
-    this.fadeBottomInsetListenable,
     this.fadeTopInsetListenable,
   }) : _repaint = repaint,
        super(
@@ -2671,8 +2687,8 @@ class _ActiveLyricPainter extends LyricPainter {
   final ValueListenable<double> scrollYListenable;
   final ValueListenable<bool> isSelectingListenable;
   final _StyledTextPainterCache textPainterCache;
+  final Map<int, double> highlightWidths;
   final _FadeShaderCache fadeShaderCache;
-  final ValueListenable<double>? fadeBottomInsetListenable;
   final ValueListenable<double>? fadeTopInsetListenable;
   final _WaveParams? waveParams;
   final Animation<double> waveAnimation;
@@ -2730,6 +2746,7 @@ class _ActiveLyricPainter extends LyricPainter {
       isSelecting: selecting,
       isInAnchorArea: isInAnchorArea && !keepProgress,
       textPainterCache: textPainterCache,
+      highlightWidths: highlightWidths,
       choreo: _choreo,
     );
   }
@@ -2831,7 +2848,6 @@ class _ActiveLyricPainter extends LyricPainter {
     final fade = _resolveFadeFractions(
       style.fadeRange,
       size.height,
-      bottomInsetPx: fadeBottomInsetListenable?.value ?? 0,
       topInsetPx: fadeTopInsetListenable?.value ?? 0,
     );
     if (fade != null) {
