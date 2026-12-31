@@ -1498,6 +1498,52 @@ class _PlayerLyricController extends LyricController {
   int? _seekRevision;
   int? _offsetMs;
 
+  // Tap-a-line jump pending flag. Never touch progress here: the
+  // flag only (a) lets the switch choreography run for the jump
+  // and (b) stops stopSelection scrolling back to the old line
+  // before the seek lands, so the wave eases directly to the
+  // tapped line.
+  bool _tapJumpPending = false;
+  DateTime? _tapJumpUntil;
+
+  bool get tapJumpPending {
+    if (!_tapJumpPending) return false;
+    if (_tapJumpUntil != null && DateTime.now().isAfter(_tapJumpUntil!)) {
+      _tapJumpPending = false;
+      _tapJumpUntil = null;
+      return false;
+    }
+    return true;
+  }
+
+  void markTapJump(Duration time) {
+    final lines = lyricNotifier.value?.lines;
+    if (lines != null && lines.isNotEmpty) {
+      var idx = 0;
+      for (var i = 0; i < lines.length; i++) {
+        if (lines[i].start <= time) idx = i;
+      }
+      if (idx == activeIndexNotifiter.value) return;
+    }
+    _tapJumpPending = true;
+    _tapJumpUntil = DateTime.now().add(const Duration(milliseconds: 2500));
+  }
+
+  void clearTapJump() {
+    _tapJumpPending = false;
+    _tapJumpUntil = null;
+  }
+
+  // Visibility snap: while the lyric page is off-screen the ticker
+  // is stopped, so the active index goes stale. On entry the
+  // progress sync jumps it straight to the current line; mark that
+  // one synchronous change so the view lands at the anchor instead
+  // of animated-scrolling through every line in between.
+  bool _snapPending = false;
+  bool get snapPending => _snapPending;
+  void markSnap() => _snapPending = true;
+  void clearSnap() => _snapPending = false;
+
   void resetForEmptyLyrics() {
     // 视图卸载后就收不到新歌词的重置事件了，先取消浏览并清掉旧曲行号。
     stopSelection();
@@ -1655,6 +1701,8 @@ class _LandscapeLyricPanelState extends State<_LandscapeLyricPanel>
   }
 
   void _jumpToLine(Duration time) {
+    _lyricController.markTapJump(time);
+    _lyricController.stopSelection();
     unawaited(widget.player.seek(widget.player.lyricSeekTarget(time)));
   }
 
@@ -1774,13 +1822,13 @@ class _LandscapeLyricPanelState extends State<_LandscapeLyricPanel>
         color: Colors.white.withValues(alpha: mac ? .48 : .36),
         fontSize: inactiveFontSize,
         height: 1.24,
-        fontWeight: FontWeight.w600,
+        fontWeight: FontWeight.w400,
       ),
       activeStyle: Theme.of(context).textTheme.headlineMedium!.copyWith(
         color: Colors.white.withValues(alpha: .55),
-        fontSize: fontSize,
+        fontSize: inactiveFontSize * 1.10,
         height: 1.24,
-        fontWeight: FontWeight.w700,
+        fontWeight: FontWeight.w500,
       ),
       translationStyle: Theme.of(context).textTheme.bodyMedium!.copyWith(
         color: Colors.white.withValues(alpha: .48),
@@ -1788,7 +1836,7 @@ class _LandscapeLyricPanelState extends State<_LandscapeLyricPanel>
         height: 1.24,
         fontWeight: FontWeight.w500,
       ),
-      lineGap: widget.compact ? 10 : 16,
+      lineGap: widget.compact ? 17 : 28,
       contentPadding: EdgeInsets.fromLTRB(
         mac ? 12 : 24,
         // 首句同样允许滚到中线，不能被默认的 32 点上边距卡在顶部。
@@ -1800,15 +1848,26 @@ class _LandscapeLyricPanelState extends State<_LandscapeLyricPanel>
       ),
       fadeRange: mac
           ? FadeRange(top: 68, bottom: 68)
-          : FadeRange(top: 32, bottom: 32),
+          : FadeRange(top: 56, bottom: 56),
       textAlign: TextAlign.left,
       contentAlignment: CrossAxisAlignment.start,
       activeHighlightColor: Colors.white,
+      // Salt-style karaoke gradient: solid white sung, fading tail
+      // across the character being sung into the grey unsung text.
+      activeHighlightTailGradientWidth: 16,
       enableSwitchAnimation: true,
-      switchEnterDuration: const Duration(milliseconds: 320),
-      switchExitDuration: const Duration(milliseconds: 280),
-      switchEnterCurve: Curves.easeOutCubic,
+      switchEnterDuration: const Duration(milliseconds: 460),
+      switchExitDuration: const Duration(milliseconds: 500),
+      switchEnterCurve: Curves.easeInOutCubic,
       switchExitCurve: Curves.easeOutCubic,
+      scrollDuration: const Duration(milliseconds: 500),
+      scrollDurationMap: {
+        0: Duration(milliseconds: 500),
+        200: Duration(milliseconds: 820),
+        450: Duration(milliseconds: 980),
+        800: Duration(milliseconds: 1120),
+      },
+      scrollCurve: const Cubic(0.45, 0.0, 0.25, 1.0),
     );
     final view = _useBlurredLandscapeView
         ? _withLyricSelection(
@@ -1819,6 +1878,8 @@ class _LandscapeLyricPanelState extends State<_LandscapeLyricPanel>
             selectedCenter: _selectedCenter,
             jumpToLine: _jumpToLine,
             child: BlurredLyricView(
+              isTapJumpPending: () => _lyricController.tapJumpPending,
+              onTapJumpConsumed: _lyricController.clearTapJump,
               onSelectedCenterChanged: (center) =>
                   _selectedCenter.value = center,
               controller: _lyricController,
@@ -2934,8 +2995,8 @@ const double _lyricAnchorFraction = 0.43;
 
 class _LyricViewportState extends State<_LyricViewport>
     with SingleTickerProviderStateMixin {
-  static const double _lyricBlurSigma = 2.2;
-  static const double _lyricBlurStep = 0.45;
+  static const double _lyricBlurSigma = 3.4;
+  static const double _lyricBlurStep = 1.2;
 
   late final _PlayerLyricController _lyricController;
   late final Ticker _ticker;
@@ -2949,7 +3010,9 @@ class _LyricViewportState extends State<_LyricViewport>
     _syncLyrics();
     _ticker = createTicker(_onTick);
     widget.player.addListener(_syncTicker);
+    if (widget.isPageVisible) _lyricController.markSnap();
     _syncTicker();
+    _lyricController.clearSnap();
   }
 
   @override
@@ -2964,11 +3027,18 @@ class _LyricViewportState extends State<_LyricViewport>
     } else if (oldWidget.isPageVisible && !widget.isPageVisible) {
       _lyricController.stopSelection();
     }
+    // Entering the lyric page: the sync in _syncTicker below jumps
+    // the stale active index to the current line. Mark it as a snap
+    // (consumed synchronously by the view, cleared right after so a
+    // no-change sync cannot eat the next normal line switch).
+    final enteringLyricPage = !oldWidget.isPageVisible && widget.isPageVisible;
+    if (enteringLyricPage) _lyricController.markSnap();
     if (oldWidget.lyrics != widget.lyrics ||
         oldWidget.displayMode != widget.displayMode) {
       _syncLyrics();
     }
     _syncTicker();
+    if (enteringLyricPage) _lyricController.clearSnap();
   }
 
   @override
@@ -2980,8 +3050,9 @@ class _LyricViewportState extends State<_LyricViewport>
   }
 
   void _jumpToLine(Duration time) {
-    unawaited(widget.player.seek(widget.player.lyricSeekTarget(time)));
+    _lyricController.markTapJump(time);
     _lyricController.stopSelection();
+    unawaited(widget.player.seek(widget.player.lyricSeekTarget(time)));
   }
 
   void _syncLyrics() {
@@ -3040,11 +3111,14 @@ class _LyricViewportState extends State<_LyricViewport>
 
     return LayoutBuilder(
       builder: (context, constraints) {
-        // 手机两侧各留 7.5%，扣除页面外层边距。其他布局保留原内边距。
+        // 手机两侧各留 8.2%（与歌词版一致），扣除页面外层边距。
+        // 只调歌词 inset，不动 _lyricPageInset 页面 padding，避免
+        // 影响原布局控件；下限 14 使总留白与歌词版 max(34, 8.2%)
+        // 一致（外层 20 + 14 = 34）。
         var inset = widget.compact ? 8.0 : 20.0;
         if (_isPhonePortrait(context)) {
           final pageWidth = constraints.maxWidth + 2 * _lyricPageInset;
-          inset = math.max(0.0, pageWidth * .075 - _lyricPageInset);
+          inset = math.max(14.0, pageWidth * .082 - _lyricPageInset);
         }
         return _buildLyrics(context, lyrics, inset);
       },
@@ -3055,7 +3129,7 @@ class _LyricViewportState extends State<_LyricViewport>
     final scale = widget.lyricScale;
     // 手表等极小屏上再乘一个基础缩小系数，避免一行歌词占满整屏。
     final baseScale = widget.compact ? .58 : 1.0;
-    final mainFontSize = 38.0 * scale * baseScale;
+    final mainFontSize = 33.0 * scale * baseScale;
     final inactiveFontSize = 30.0 * scale * baseScale;
     final subtitleFontSize = 20.0 * scale * baseScale;
 
@@ -3064,14 +3138,14 @@ class _LyricViewportState extends State<_LyricViewport>
         color: Colors.white.withValues(alpha: .42),
         fontSize: inactiveFontSize,
         height: 1.24,
-        fontWeight: FontWeight.w600,
+        fontWeight: FontWeight.w400,
         letterSpacing: 0,
       ),
       activeStyle: Theme.of(context).textTheme.headlineMedium!.copyWith(
         color: Colors.white.withValues(alpha: .55),
         fontSize: mainFontSize,
         height: 1.24,
-        fontWeight: FontWeight.w700,
+        fontWeight: FontWeight.w500,
         letterSpacing: 0,
       ),
       translationStyle: Theme.of(context).textTheme.titleLarge!.copyWith(
@@ -3081,27 +3155,34 @@ class _LyricViewportState extends State<_LyricViewport>
         fontWeight: FontWeight.w400,
       ),
       translationActiveColor: Colors.white.withValues(alpha: .95),
-      lineGap: 16 * scale * baseScale,
+      lineGap: 28 * scale * baseScale,
       translationLineGap: 6 * scale * baseScale,
       contentPadding: EdgeInsets.symmetric(
         horizontal: inset,
         vertical: 40 * scale * baseScale,
       ),
-      activeLineResumeDuration: const Duration(milliseconds: 3500),
+      activeLineResumeDuration: const Duration(milliseconds: 8000),
       anchorPosition: _lyricAnchorFraction,
       activeAnchorPosition: _lyricAnchorFraction,
-      fadeRange: FadeRange(top: 40, bottom: 40),
+      fadeRange: FadeRange(top: 90, bottom: 80),
       textAlign: TextAlign.left,
       contentAlignment: CrossAxisAlignment.start,
       activeHighlightColor: Colors.white,
+      activeHighlightTailGradientWidth: 16 * scale * baseScale,
       // 开启行切换动画：上一句缩小淡出、下一句放大淡入并平滑过渡颜色。
       enableSwitchAnimation: true,
-      switchEnterDuration: const Duration(milliseconds: 320),
-      switchExitDuration: const Duration(milliseconds: 280),
-      switchEnterCurve: Curves.easeOutCubic,
+      switchEnterDuration: const Duration(milliseconds: 460),
+      switchExitDuration: const Duration(milliseconds: 500),
+      switchEnterCurve: Curves.easeInOutCubic,
       switchExitCurve: Curves.easeOutCubic,
-      scrollDuration: const Duration(milliseconds: 480),
-      scrollCurve: const Cubic(0.16, 1.0, 0.3, 1.0),
+      scrollDuration: const Duration(milliseconds: 500),
+      scrollDurationMap: {
+        0: Duration(milliseconds: 500),
+        200: Duration(milliseconds: 820),
+        450: Duration(milliseconds: 980),
+        800: Duration(milliseconds: 1120),
+      },
+      scrollCurve: const Cubic(0.45, 0.0, 0.25, 1.0),
     );
 
     final blurEnabled = widget.player.lyricBlurEnabled;
@@ -3109,6 +3190,10 @@ class _LyricViewportState extends State<_LyricViewport>
     final blurStep = blurEnabled ? _lyricBlurStep : 0.0;
 
     final lyricView = BlurredLyricView(
+      isTapJumpPending: () => _lyricController.tapJumpPending,
+      onTapJumpConsumed: _lyricController.clearTapJump,
+      isSnapPending: () => _lyricController.snapPending,
+      onSnapConsumed: _lyricController.clearSnap,
       controller: _lyricController,
       playing: widget.player.isPlaying,
       onEmptyTap: widget.onEmptyTap,

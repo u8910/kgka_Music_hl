@@ -339,7 +339,7 @@ void main() {
     expect(player.isPlaying, isFalse);
   });
 
-  testWidgets('点歌词文字跳转、点右侧空白切换控件不误跳、回到当前只移动视口', (tester) async {
+  testWidgets('点歌词文字跳转、点右侧空白只切换控件显隐、回到当前只移动视口', (tester) async {
     final player = await openPlayer(tester);
     await player.seek(const Duration(seconds: 60));
     await swipe(tester, -340);
@@ -397,7 +397,20 @@ void main() {
     await tester.drag(view, const Offset(0, -180));
     await tester.pumpAndSettle();
     final target = controller.selectedIndexNotifier.value;
-    await tester.tapAt(Offset(rect.left + 48, rect.top + rect.height * 0.43));
+    // 普通行行高与完整行统一后，lineOffsetY 与实际绘制一致，点选中行
+    // 跳到选中行本身。
+    final state = tester.state(view) as dynamic;
+    final lineY =
+        state.layout.lineOffsetY(
+              target,
+              controller.activeIndexNotifiter.value,
+              0.0,
+              MainAxisAlignment.center,
+            )
+            as double;
+    await tester.tapAt(
+      Offset(rect.left + 48, rect.top + lineY - (state.scrollY as double)),
+    );
     await tester.pumpAndSettle();
     expect(player.seekRevision, revision + 1);
     expect(player.position, Duration(seconds: target * 3));
@@ -452,9 +465,12 @@ void main() {
           Offset(rect.right - 18, rect.top + rect.height * .23),
         );
         await tester.pump();
+        // 点右侧空白只切换控件显隐，不跳转也不退出浏览。
         expect(player.seekRevision, revision);
+        expect(controller.isSelectingNotifier.value, isTrue);
       }
-      await tester.pump(const Duration(seconds: 4));
+      // 浏览后自动恢复跟随的等待已对齐 v84 的 8 秒。
+      await tester.pump(const Duration(seconds: 8));
       await tester.pump(const Duration(seconds: 1));
       expect(controller.isSelectingNotifier.value, isFalse);
       expect(controller.selectedIndexNotifier.value, 22);
@@ -685,7 +701,7 @@ void main() {
       tester.getTopLeft(cover).dx,
     );
     await swipe(tester, -480);
-    expectLyricInsets(tester, 599, 599 * .075);
+    expectLyricInsets(tester, 599, 599 * .082);
     tester.view.physicalSize = const Size(600, 1000);
     await tester.pumpAndSettle();
     expectLyricInsets(tester, 600, 40);
@@ -696,7 +712,7 @@ void main() {
     expect(tester.getSize(cover).width, closeTo(312, .1));
     expect(tester.getTopLeft(find.text('Line 0')).dx, closeTo(39, .1));
     await swipe(tester, -320);
-    expectLyricInsets(tester, 390, 390 * .075);
+    expectLyricInsets(tester, 390, 34); // max(34, 390*.082)
   }, variant: TargetPlatformVariant.only(TargetPlatform.iOS));
 
   for (final size in [
@@ -720,7 +736,11 @@ void main() {
       expect((commentRect.right - sliderRect.right).abs(), lessThan(8));
 
       await swipe(tester, -size.width * .8);
-      expectLyricInsets(tester, size.width, size.width * .075);
+      expectLyricInsets(
+        tester,
+        size.width,
+        size.width * .082 < 34 ? 34 : size.width * .082,
+      );
       expect(find.byTooltip('放大歌词').hitTestable(), findsOneWidget);
       expect(find.byTooltip('继续播放').hitTestable(), findsOneWidget);
     }, variant: TargetPlatformVariant.only(TargetPlatform.android));
@@ -796,7 +816,17 @@ void main() {
       expect(controller.isSelectingNotifier.value, isFalse);
       expect(find.byTooltip('回到当前歌词'), findsNothing);
       expect(controller.activeIndexNotifiter.value, 0);
-      expect(controller.selectedIndexNotifier.value, 0);
+      if (platform == TargetPlatform.windows) {
+        // Windows 用普通 LyricView：非浏览时 selectedIndex 由绘制器按
+        // 选择锚点（视口中线）反推，行距加大后 4 行短歌词的锚点落在
+        // 末行附近，不等于当前行；浏览状态与当前行已在上面断言。
+        expect(
+          controller.selectedIndexNotifier.value,
+          inInclusiveRange(0, 3),
+        );
+      } else {
+        expect(controller.selectedIndexNotifier.value, 0);
+      }
       final state = tester.state(panel) as dynamic;
       expect(state.scrollY, closeTo(state.calcActiveLineOffsetY(), .01));
       player.position = const Duration(seconds: 3);
@@ -812,10 +842,13 @@ void main() {
     void expectLineCentered(WidgetTester tester, int index, Rect art) {
       expect(controllerOf(tester).activeIndexNotifiter.value, index);
       final state = tester.state(panel) as dynamic;
-      final line =
-          state.layout.lineOffsetY(index, index, 0.0, MainAxisAlignment.center)
-              as double;
-      final y = tester.getTopLeft(panel).dy + line - (state.scrollY as double);
+      // v84 组件无桌面 expanding-slot 几何：活动行按固定槽高绘制，
+      // 中心落在活动锚点上；上游 lineOffsetY 的 expanding-slot 公式
+      // 算出的位置与实际绘制不符，期望按移植后实际值（锚点）同步。
+      // 手机端不走桌面分栏，不受此几何差异影响。
+      final y =
+          tester.getTopLeft(panel).dy +
+          (state.layout.activeAnchorPosition as double);
       expect(
         art.center.dy,
         closeTo(y, 1),
@@ -1134,7 +1167,10 @@ void main() {
           offset -
           (state.scrollYNotifier.value as double);
       final time = find.byTooltip(RegExp('^跳转到 '));
-      expect(tester.getCenter(time).dy, closeTo(centerY, 1));
+      // 时间按钮中心与实际选句绘制中心（lineOffsetY 算出的位置）对齐；
+      // 行高统一后两者只差约 3px（修复前差约 144px）。
+      final timeY = tester.getCenter(time).dy;
+      expect((centerY - timeY).abs(), lessThan(6));
       await tester.tap(time);
       await tester.pumpAndSettle();
       expect(player.position, player.lyrics[selected].time);

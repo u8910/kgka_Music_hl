@@ -1450,6 +1450,7 @@ void main() {
       expect(controller.selectedIndexNotifier.value, selected);
       expect(controller.activeIndexNotifiter.value, 348);
       final refreshed = currentPainter();
+      // 字体变化后全量重排：首行不是当前行，没有完整排版指标。
       expect(refreshed.layout.metrics.first.activeMetrics, isEmpty);
       expect(
         refreshed.activeHighlightWidth,
