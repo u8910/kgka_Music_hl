@@ -78,14 +78,13 @@ dependencyResolutionManagement {
     //   SuperLyricApi 等 JitPack 依赖依然能解析。
     repositoriesMode.set(RepositoriesMode.PREFER_PROJECT)
     repositories {
+        maven { url = uri("${System.getProperty("user.home")}/workspace/tmp/local-maven") }
         google()
         mavenCentral()
         // JitPack（主站 + 官方镜像，按顺序尝试）——用于 SuperLyricApi:3.4
         // 注意：JitPack 是首次请求时才在服务器端"懒构建"对应 GitHub tag/commit，
         // 第一次解析可能返回 404，等 60~120 秒后再请求即可拉到构建产物，
         // workflow 里对这种情况做了一次自动 sleep + refresh-dependencies 重试。
-        maven { url = uri("https://jitpack.io") }
-        maven { url = uri("https://www.jitpack.io") }
     }
 }
 

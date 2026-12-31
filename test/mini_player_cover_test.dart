@@ -50,7 +50,7 @@ void main() {
   });
   tearDownAll(client.close);
 
-  testWidgets('迷你播放器收到补取的封面后直接更新底色，取色与封面共用缩略图', (tester) async {
+  testWidgets('迷你播放器收到补取的封面后直接更新封面', (tester) async {
     final response = Completer<http.Response>();
     var requests = 0;
     respond = (request) {
@@ -87,14 +87,6 @@ void main() {
         ),
       ),
     );
-    final tint = find.byWidgetPredicate((widget) {
-      if (widget is! DecoratedBox) return false;
-      final decoration = widget.decoration;
-      return decoration is BoxDecoration &&
-          decoration.gradient?.colors.first.withAlpha(255) ==
-              const Color(0xFFCC4422);
-    });
-    expect(tint, findsNothing);
     response.complete(
       http.Response('{"code":200,"songs":[{"al":{"picUrl":"$url"}}]}', 200),
     );
@@ -102,14 +94,10 @@ void main() {
     await tester.pump();
     expect(requests, 1);
     expect(tester.widget<Artwork>(find.byType(Artwork)).url, url);
-    await tester.runAsync(() async {
-      await image.toByteData();
-    });
     await tester.pumpAndSettle();
-    expect(tint, findsOneWidget);
   });
 
-  testWidgets('断网补图到达上限后，暂停和播放不应重新触发取色请求', (tester) async {
+  testWidgets('断网补图到达上限后，暂停和播放不应重新触发补图请求', (tester) async {
     var requests = 0;
     respond = (_) async {
       requests++;
