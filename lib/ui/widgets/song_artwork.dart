@@ -19,12 +19,16 @@ class SongArtwork extends StatefulWidget {
     required this.size,
     this.borderRadius = 8,
     this.icon = Icons.music_note_rounded,
+    this.forPlayback = false,
   });
 
   final Song song;
   final double size;
   final double borderRadius;
   final IconData icon;
+
+  /// 播放场景（迷你栏）：补取带退避重试，与播放页共用一轮请求。
+  final bool forPlayback;
 
   @override
   State<SongArtwork> createState() => _SongArtworkState();
@@ -58,7 +62,9 @@ class _SongArtworkState extends State<SongArtwork> {
   Future<void> _fetchIfNeeded() async {
     if (_url != null && _url!.isNotEmpty) return;
     final song = widget.song;
-    final url = await CoverService.instance.resolve(song);
+    final url = widget.forPlayback
+        ? await CoverService.instance.resolveForPlayback(song)
+        : await CoverService.instance.resolve(song);
     if (!mounted || url == null || url.isEmpty) return;
     // 期间切歌了就丢弃这次结果，避免封面错位。
     if (widget.song.source != song.source ||

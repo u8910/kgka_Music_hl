@@ -48,6 +48,16 @@ class PlaybackModeButton extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    // v17: listen to player so the icon actually changes on tap
+    // (repeat -> shuffle -> repeat_one); the bottom bar itself
+    // does not rebuild on playback-mode changes.
+    return ListenableBuilder(
+      listenable: player,
+      builder: (context, _) => _buildButton(context),
+    );
+  }
+
+  Widget _buildButton(BuildContext context) {
     final fm = player.isPersonalFmActive;
     return IconButton(
       tooltip: player.playbackModeLabel,

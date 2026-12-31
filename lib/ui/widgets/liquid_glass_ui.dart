@@ -414,3 +414,164 @@ class LiquidGlassSheetContainer extends StatelessWidget {
     );
   }
 }
+
+/// Liquid-glass tuning: defaults baked in v43 from the user's own
+/// slider session (refraction 30 / band 8 / blur 3 / saturation 1.5 /
+/// tint 0.30 / specular 0.45). Temporary tuning panel removed in
+/// v52 at the user's request; values stay baked.
+class LiquidGlassTuning {
+  const LiquidGlassTuning({
+    this.refraction = 30,
+    this.band = 8,
+    this.blur = 3,
+    this.saturation = 1.5,
+    this.tint = 0.30,
+    this.specular = 0.45,
+  });
+  final double refraction; // dp
+  final double band; // dp
+  final double blur; // sigma
+  final double saturation;
+  final double tint; // dock tint alpha
+  final double specular;
+  LiquidGlassTuning copyWith({
+    double? refraction,
+    double? band,
+    double? blur,
+    double? saturation,
+    double? tint,
+    double? specular,
+  }) => LiquidGlassTuning(
+    refraction: refraction ?? this.refraction,
+    band: band ?? this.band,
+    blur: blur ?? this.blur,
+    saturation: saturation ?? this.saturation,
+    tint: tint ?? this.tint,
+    specular: specular ?? this.specular,
+  );
+  String describe() =>
+      '折射 ${refraction.toStringAsFixed(1)} / 折射带 ${band.toStringAsFixed(1)} / '
+      '模糊 ${blur.toStringAsFixed(1)} / 饱和度 ${saturation.toStringAsFixed(2)} / '
+      '染色 ${tint.toStringAsFixed(2)} / 高光 ${specular.toStringAsFixed(2)}';
+}
+
+final liquidGlassTuning = ValueNotifier(const LiquidGlassTuning());
+
+/// Shader liquid-glass backdrop: rim refraction, clean center, bright
+/// specular rim. The shader runs in device pixels from the screen origin
+/// over the whole backdrop snapshot (engine sets uSize), so the capsule's
+/// global rect is measured after layout and passed in device pixels.
+class LiquidGlassShaderBackdrop extends StatefulWidget {
+  const LiquidGlassShaderBackdrop({super.key, required this.child});
+  final Widget child;
+  @override
+  State<LiquidGlassShaderBackdrop> createState() =>
+      _LiquidGlassShaderBackdropState();
+}
+
+class _LiquidGlassShaderBackdropState extends State<LiquidGlassShaderBackdrop> {
+  static const _radius = 32.0;
+  static FragmentProgram? _program;
+  static Future<FragmentProgram>? _loading;
+  FragmentShader? _shader;
+  final _bodyKey = GlobalKey();
+  Rect? _globalRect;
+
+  @override
+  void initState() {
+    super.initState();
+    if (!ImageFilter.isShaderFilterSupported) return;
+    if (_program != null) {
+      _shader = _program!.fragmentShader();
+    } else {
+      _loading ??= FragmentProgram.fromAsset('shaders/liquid_glass.frag');
+      _loading!
+          .then((p) {
+            _program = p;
+            if (mounted) setState(() => _shader = p.fragmentShader());
+          })
+          .catchError((Object e) {
+            debugPrint('liquid glass shader failed to load: $e');
+          });
+    }
+  }
+
+  @override
+  void dispose() {
+    _shader?.dispose();
+    super.dispose();
+  }
+
+  void _measure() {
+    final box = _bodyKey.currentContext?.findRenderObject() as RenderBox?;
+    if (box == null || !box.hasSize) return;
+    final rect = box.localToGlobal(Offset.zero) & box.size;
+    if (rect != _globalRect && mounted) {
+      setState(() => _globalRect = rect);
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return ValueListenableBuilder<LiquidGlassTuning>(
+      valueListenable: liquidGlassTuning,
+      builder: (context, tuning, _) => _buildWith(context, tuning),
+    );
+  }
+
+  Widget _buildWith(BuildContext context, LiquidGlassTuning tuning) {
+    // Re-measure after every layout (rotation, resize, dock movement).
+    WidgetsBinding.instance.addPostFrameCallback((_) => _measure());
+    final isDark = Theme.of(context).brightness == Brightness.dark;
+    final rect = _globalRect;
+    if (_shader == null || rect == null) {
+      return ClipRRect(
+        borderRadius: BorderRadius.circular(_radius),
+        child: BackdropFilter(
+          filter: ImageFilter.blur(
+            sigmaX: tuning.blur + 9.5,
+            sigmaY: tuning.blur + 9.5,
+          ),
+          child: KeyedSubtree(key: _bodyKey, child: widget.child),
+        ),
+      );
+    }
+    final dpr = MediaQuery.devicePixelRatioOf(context);
+    // Floats 0-1 are uSize, set by the engine to the backdrop texture
+    // size in device pixels. Do not write them.
+    final shader = _shader!
+      ..setFloat(2, rect.left * dpr)
+      ..setFloat(3, rect.top * dpr)
+      ..setFloat(4, rect.width * dpr)
+      ..setFloat(5, rect.height * dpr)
+      ..setFloat(6, _radius * dpr)
+      ..setFloat(7, tuning.refraction * dpr)
+      ..setFloat(8, isDark ? 1.0 : 0.0)
+      ..setFloat(9, tuning.band * dpr)
+      ..setFloat(10, tuning.saturation)
+      ..setFloat(11, tuning.specular);
+    return Stack(
+      clipBehavior: Clip.none,
+      children: [
+        Positioned.fill(
+          child: IgnorePointer(
+            child: ClipRRect(
+              borderRadius: BorderRadius.circular(_radius),
+              child: BackdropFilter(
+                filter: ImageFilter.compose(
+                  outer: ImageFilter.shader(shader),
+                  inner: ImageFilter.blur(
+                    sigmaX: tuning.blur,
+                    sigmaY: tuning.blur,
+                  ),
+                ),
+                child: const SizedBox.expand(),
+              ),
+            ),
+          ),
+        ),
+        KeyedSubtree(key: _bodyKey, child: widget.child),
+      ],
+    );
+  }
+}
