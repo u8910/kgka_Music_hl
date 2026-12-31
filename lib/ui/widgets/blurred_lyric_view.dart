@@ -24,6 +24,10 @@ class BlurredLyricView extends StatefulWidget {
     required this.controller,
     this.playing = true,
     this.onEmptyTap,
+    this.isTapJumpPending,
+    this.onTapJumpConsumed,
+    this.isSnapPending,
+    this.onSnapConsumed,
     this.onSelectedCenterChanged,
     this.width,
     this.height,
@@ -35,6 +39,22 @@ class BlurredLyricView extends StatefulWidget {
   final LyricController controller;
   final bool playing;
   final VoidCallback? onEmptyTap;
+
+  /// True between a tap-a-line / pill tap and the seek landing.
+  /// Only widens animation eligibility and suppresses the
+  /// snap-back-to-old-line scroll on stopSelection; it never
+  /// touches progress/active-index state; writing progress
+  /// optimistically here would corrupt both.
+  final bool Function()? isTapJumpPending;
+  final VoidCallback? onTapJumpConsumed;
+
+  /// True for the synchronous progress sync when the lyric page
+  /// becomes visible: the active index may jump from a stale line
+  /// straight to the current one, and that change must land at the
+  /// anchor instantly instead of scrolling top-to-bottom through
+  /// every line in between.
+  final bool Function()? isSnapPending;
+  final VoidCallback? onSnapConsumed;
 
   /// 相对歌词视口的实际行中心，包含换行和译文高度。
   final ValueChanged<double>? onSelectedCenterChanged;
@@ -117,6 +137,7 @@ class _BlurredLyricViewState extends State<BlurredLyricView>
   double _waveScrollStartY = 0;
   double _waveScrollDelta = 0;
   int _lastActiveIndex = -1;
+  int? _snapEnterIndex;
   late final VoidCallback _unregisterStopSelection;
   late final VoidCallback _unregisterReset;
   late Listenable _staticRepaintListenable;
@@ -215,6 +236,16 @@ class _BlurredLyricViewState extends State<BlurredLyricView>
     final index = controller.activeIndexNotifiter.value;
     final prev = _lastActiveIndex;
     _lastActiveIndex = index;
+    if (widget.isSnapPending?.call() ?? false) {
+      widget.onSnapConsumed?.call();
+      _cancelWave();
+      _snapEnterIndex = index;
+      // Land on the current line at the anchor right away; no
+      // wave scroll, no switch grow/de-blur replay.
+      updateScrollY(animate: false);
+      return;
+    }
+    _snapEnterIndex = null;
     _pendingScroll?.cancel();
     _pendingScroll = null;
     final sequential = index == prev + 1;
@@ -224,13 +255,18 @@ class _BlurredLyricViewState extends State<BlurredLyricView>
     // scrolling almost immediately instead of after the sequential
     // de-blur hold, and its wave amplitude is capped so a far jump
     // does not stretch line spacing by the whole scroll delta.
+    final tapJump = widget.isTapJumpPending?.call() ?? false;
+    // Eligibility is an OR, not a ??: the callback is always
+    // provided locally, so a ?? chain would evaluate to false
+    // during normal playback and the choreography never ran.
     final animated =
         style.enableSwitchAnimation &&
         prev >= 0 &&
         index != prev &&
         layout != null &&
-        !controller.isSelectingNotifier.value &&
-        dragScrollY == null;
+        (tapJump ||
+            (!controller.isSelectingNotifier.value && dragScrollY == null));
+    if (tapJump) widget.onTapJumpConsumed?.call();
     if (!animated) {
       _wave.stop();
       _waveParams = null;
@@ -284,10 +320,15 @@ class _BlurredLyricViewState extends State<BlurredLyricView>
   }
 
   void _abortSelection({required bool updateScroll}) {
-    // Preserve a running wave: stopSelection() can run before a
-    // seek lands, and scrolling back to the old active line first
-    // would double-scroll instead of easing to the tapped line.
-    final preserveWave = _waveParams != null && _wave.isAnimating;
+    // Tap-a-line: stopSelection() runs before the seek lands.
+    // Preserve a running wave, and while a tap jump is pending
+    // do NOT scroll back to the old active line first (that
+    // double-scroll was the stiff/snap feel); the wave scrolls
+    // directly from the current (possibly browsed) position to
+    // the tapped line when the seek lands.
+    final preserveWave =
+        (_waveParams != null && _wave.isAnimating) ||
+        (widget.isTapJumpPending?.call() ?? false);
     if (!preserveWave) _cancelWave();
     _dragGeneration++;
     _fling.stop();
@@ -627,11 +668,11 @@ class _BlurredLyricViewState extends State<BlurredLyricView>
     } else {
       dragScrollY = null;
     }
-    // A layout recompute mid-switch must not snap scrollY to the
-    // new active line; the wave is easing it there from the
-    // captured offset.
+    // A layout recompute mid-switch (or while a tap jump is
+    // pending) must not snap scrollY to the new active line;
+    // the wave is easing it there from the captured offset.
     final waveRunning = _waveParams != null && _wave.isAnimating;
-    if (!waveRunning) {
+    if (!waveRunning && !(widget.isTapJumpPending?.call() ?? false)) {
       updateScrollY(animate: false);
     }
   }
@@ -769,7 +810,20 @@ class _BlurredLyricViewState extends State<BlurredLyricView>
               final currentLayout = layout;
               if (currentLayout == null) return const SizedBox.shrink();
 
-              return buildLineSwitch((context, switchState) {
+              return buildLineSwitch((context, rawSwitchState) {
+                // After a visibility snap the mixin's enter/exit
+                // animation would replay grow/de-blur for the
+                // landed line; present it already settled.
+                final switchState =
+                    _snapEnterIndex != null &&
+                        rawSwitchState.enterIndex == _snapEnterIndex
+                    ? LyricLineSwitchState(
+                        exitAnimationValue: 1,
+                        enterAnimationValue: 1,
+                        exitIndex: -1,
+                        enterIndex: rawSwitchState.enterIndex,
+                      )
+                    : rawSwitchState;
                 // 静止的非当前模糊行与逐帧推进的当前高亮行拆分为独立 RepaintBoundary，
                 // 两者通过 CustomPainter.repaint 直接驱动绘制，避免 60~120Hz 高亮或滚动
                 // 期间逐帧触发 Widget.build/layout 与整视口 ShaderMask 重合。
