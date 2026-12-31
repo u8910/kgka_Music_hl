@@ -1774,13 +1774,13 @@ class _LandscapeLyricPanelState extends State<_LandscapeLyricPanel>
         color: Colors.white.withValues(alpha: mac ? .48 : .36),
         fontSize: inactiveFontSize,
         height: 1.24,
-        fontWeight: FontWeight.w600,
+        fontWeight: FontWeight.w400,
       ),
       activeStyle: Theme.of(context).textTheme.headlineMedium!.copyWith(
         color: Colors.white.withValues(alpha: .55),
-        fontSize: fontSize,
+        fontSize: inactiveFontSize * 1.10,
         height: 1.24,
-        fontWeight: FontWeight.w700,
+        fontWeight: FontWeight.w500,
       ),
       translationStyle: Theme.of(context).textTheme.bodyMedium!.copyWith(
         color: Colors.white.withValues(alpha: .48),
@@ -1788,7 +1788,7 @@ class _LandscapeLyricPanelState extends State<_LandscapeLyricPanel>
         height: 1.24,
         fontWeight: FontWeight.w500,
       ),
-      lineGap: widget.compact ? 10 : 16,
+      lineGap: widget.compact ? 17 : 28,
       contentPadding: EdgeInsets.fromLTRB(
         mac ? 12 : 24,
         // 首句同样允许滚到中线，不能被默认的 32 点上边距卡在顶部。
@@ -1800,15 +1800,17 @@ class _LandscapeLyricPanelState extends State<_LandscapeLyricPanel>
       ),
       fadeRange: mac
           ? FadeRange(top: 68, bottom: 68)
-          : FadeRange(top: 32, bottom: 32),
+          : FadeRange(top: 56, bottom: 56),
       textAlign: TextAlign.left,
       contentAlignment: CrossAxisAlignment.start,
       activeHighlightColor: Colors.white,
       enableSwitchAnimation: true,
-      switchEnterDuration: const Duration(milliseconds: 320),
-      switchExitDuration: const Duration(milliseconds: 280),
-      switchEnterCurve: Curves.easeOutCubic,
+      switchEnterDuration: const Duration(milliseconds: 460),
+      switchExitDuration: const Duration(milliseconds: 500),
+      switchEnterCurve: Curves.easeInOutCubic,
       switchExitCurve: Curves.easeOutCubic,
+      scrollDuration: const Duration(milliseconds: 500),
+      scrollCurve: const Cubic(0.45, 0.0, 0.25, 1.0),
     );
     final view = _useBlurredLandscapeView
         ? _withLyricSelection(
@@ -2934,8 +2936,8 @@ const double _lyricAnchorFraction = 0.43;
 
 class _LyricViewportState extends State<_LyricViewport>
     with SingleTickerProviderStateMixin {
-  static const double _lyricBlurSigma = 2.2;
-  static const double _lyricBlurStep = 0.45;
+  static const double _lyricBlurSigma = 3.4;
+  static const double _lyricBlurStep = 1.2;
 
   late final _PlayerLyricController _lyricController;
   late final Ticker _ticker;
@@ -3055,7 +3057,7 @@ class _LyricViewportState extends State<_LyricViewport>
     final scale = widget.lyricScale;
     // 手表等极小屏上再乘一个基础缩小系数，避免一行歌词占满整屏。
     final baseScale = widget.compact ? .58 : 1.0;
-    final mainFontSize = 38.0 * scale * baseScale;
+    final mainFontSize = 33.0 * scale * baseScale;
     final inactiveFontSize = 30.0 * scale * baseScale;
     final subtitleFontSize = 20.0 * scale * baseScale;
 
@@ -3064,14 +3066,14 @@ class _LyricViewportState extends State<_LyricViewport>
         color: Colors.white.withValues(alpha: .42),
         fontSize: inactiveFontSize,
         height: 1.24,
-        fontWeight: FontWeight.w600,
+        fontWeight: FontWeight.w400,
         letterSpacing: 0,
       ),
       activeStyle: Theme.of(context).textTheme.headlineMedium!.copyWith(
         color: Colors.white.withValues(alpha: .55),
         fontSize: mainFontSize,
         height: 1.24,
-        fontWeight: FontWeight.w700,
+        fontWeight: FontWeight.w500,
         letterSpacing: 0,
       ),
       translationStyle: Theme.of(context).textTheme.titleLarge!.copyWith(
@@ -3081,27 +3083,27 @@ class _LyricViewportState extends State<_LyricViewport>
         fontWeight: FontWeight.w400,
       ),
       translationActiveColor: Colors.white.withValues(alpha: .95),
-      lineGap: 16 * scale * baseScale,
+      lineGap: 28 * scale * baseScale,
       translationLineGap: 6 * scale * baseScale,
       contentPadding: EdgeInsets.symmetric(
         horizontal: inset,
         vertical: 40 * scale * baseScale,
       ),
-      activeLineResumeDuration: const Duration(milliseconds: 3500),
+      activeLineResumeDuration: const Duration(milliseconds: 8000),
       anchorPosition: _lyricAnchorFraction,
       activeAnchorPosition: _lyricAnchorFraction,
-      fadeRange: FadeRange(top: 40, bottom: 40),
+      fadeRange: FadeRange(top: 130, bottom: 130),
       textAlign: TextAlign.left,
       contentAlignment: CrossAxisAlignment.start,
       activeHighlightColor: Colors.white,
       // 开启行切换动画：上一句缩小淡出、下一句放大淡入并平滑过渡颜色。
       enableSwitchAnimation: true,
-      switchEnterDuration: const Duration(milliseconds: 320),
-      switchExitDuration: const Duration(milliseconds: 280),
-      switchEnterCurve: Curves.easeOutCubic,
+      switchEnterDuration: const Duration(milliseconds: 460),
+      switchExitDuration: const Duration(milliseconds: 500),
+      switchEnterCurve: Curves.easeInOutCubic,
       switchExitCurve: Curves.easeOutCubic,
-      scrollDuration: const Duration(milliseconds: 480),
-      scrollCurve: const Cubic(0.16, 1.0, 0.3, 1.0),
+      scrollDuration: const Duration(milliseconds: 500),
+      scrollCurve: const Cubic(0.45, 0.0, 0.25, 1.0),
     );
 
     final blurEnabled = widget.player.lyricBlurEnabled;
