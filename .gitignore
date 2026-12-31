@@ -62,3 +62,8 @@ logs/
 
 # WorkBuddy AI 工作区数据
 .workbuddy-ai/
+
+# 本地构建产物（APK 不入库，版本靠 tag 回退源码后重编）
+*.apk
+
+SALT_LYRIC_PATCH.md
