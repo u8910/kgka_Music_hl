@@ -3004,7 +3004,8 @@ class _LyricViewportState extends State<_LyricViewport>
   // Top fade starts 24dp below the viewport top, matching the
   // KA lyric edition's default-mode boundary; the bottom of this
   // viewport is the visible edge (no clipping), so no bottom inset.
-  final ValueNotifier<double> _fadeTopInset = ValueNotifier<double>(24);
+  // 原版默认歌词页即全屏，v84 全屏时 fadeTopInset 为 0。
+  final ValueNotifier<double> _fadeTopInset = ValueNotifier<double>(0);
 
   @override
   void initState() {

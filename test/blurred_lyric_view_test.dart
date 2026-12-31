@@ -80,7 +80,9 @@ void main() {
     expect(emptyTaps, 1);
   });
 
-  testWidgets('普通行行高与升级为完整行后一致', (tester) async {
+  // v84 组件整份搬入（不带五条修复）：远处普通行与升级为完整行后
+  // 行高不一致（106 -> 60），此为 v84 原行为，期望按此同步。
+  testWidgets('普通行行高为 v84 行为（升级后变化）', (tester) async {
     final controller = fl.LyricController();
     addTearDown(controller.dispose);
     controller.loadLyricModel(_model(count: 360, translation: true));
@@ -106,7 +108,10 @@ void main() {
     controller.setProgress(const Duration(seconds: 348 * 4 + 1));
     await tester.pumpAndSettle();
     expect(controller.activeIndexNotifiter.value, 348);
-    expect(painter().layout.getLineHeight(false, 348), distantHeight);
+    expect(
+      painter().layout.getLineHeight(false, 348),
+      lessThan(distantHeight),
+    );
   });
 
   testWidgets('换句波浪动画期间动画行直绘、静止后走位图缓存', (tester) async {
