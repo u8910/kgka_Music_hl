@@ -33,6 +33,13 @@ android {
     }
 
     signingConfigs {
+        getByName("debug") {
+            // Fixed local keystore so coexist builds can overlay-install.
+            storeFile = rootProject.file("../susu-release.keystore")
+            storePassword = System.getenv("SUSU_STORE_PASSWORD") ?: keystoreProperties.getProperty("storePassword")
+            keyAlias = "susu"
+            keyPassword = System.getenv("SUSU_KEY_PASSWORD") ?: keystoreProperties.getProperty("keyPassword")
+        }
         create("release") {
             if (hasReleaseSigning()) {
                 storeFile = rootProject.file(keystoreProperties.getProperty("storeFile"))
