@@ -397,7 +397,20 @@ void main() {
     await tester.drag(view, const Offset(0, -180));
     await tester.pumpAndSettle();
     final target = controller.selectedIndexNotifier.value;
-    await tester.tapAt(Offset(rect.left + 48, rect.top + rect.height * 0.43));
+    // 行距加大后锚点可能落在两行之间的空白区，点选区只认字形范围，
+    // 因此按选中行的实际中心点按，而不是固定锚点比例。
+    final state = tester.state(view) as dynamic;
+    final lineY =
+        state.layout.lineOffsetY(
+              target,
+              controller.activeIndexNotifiter.value,
+              0.0,
+              MainAxisAlignment.center,
+            )
+            as double;
+    await tester.tapAt(
+      Offset(rect.left + 48, rect.top + lineY - (state.scrollY as double)),
+    );
     await tester.pumpAndSettle();
     expect(player.seekRevision, revision + 1);
     expect(player.position, Duration(seconds: target * 3));
@@ -454,7 +467,8 @@ void main() {
         await tester.pump();
         expect(player.seekRevision, revision);
       }
-      await tester.pump(const Duration(seconds: 4));
+      // 浏览后自动恢复跟随的等待已对齐 v84 的 8 秒。
+      await tester.pump(const Duration(seconds: 8));
       await tester.pump(const Duration(seconds: 1));
       expect(controller.isSelectingNotifier.value, isFalse);
       expect(controller.selectedIndexNotifier.value, 22);
@@ -796,7 +810,17 @@ void main() {
       expect(controller.isSelectingNotifier.value, isFalse);
       expect(find.byTooltip('回到当前歌词'), findsNothing);
       expect(controller.activeIndexNotifiter.value, 0);
-      expect(controller.selectedIndexNotifier.value, 0);
+      if (platform == TargetPlatform.windows) {
+        // Windows 用普通 LyricView：非浏览时 selectedIndex 由绘制器按
+        // 选择锚点（视口中线）反推，行距加大后 4 行短歌词的锚点落在
+        // 末行附近，不等于当前行；浏览状态与当前行已在上面断言。
+        expect(
+          controller.selectedIndexNotifier.value,
+          inInclusiveRange(0, 3),
+        );
+      } else {
+        expect(controller.selectedIndexNotifier.value, 0);
+      }
       final state = tester.state(panel) as dynamic;
       expect(state.scrollY, closeTo(state.calcActiveLineOffsetY(), .01));
       player.position = const Duration(seconds: 3);
