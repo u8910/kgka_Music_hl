@@ -3170,7 +3170,7 @@ class _LyricViewportState extends State<_LyricViewport>
       activeLineResumeDuration: const Duration(milliseconds: 8000),
       anchorPosition: _lyricAnchorFraction,
       activeAnchorPosition: _lyricAnchorFraction,
-      fadeRange: FadeRange(top: 130, bottom: 130),
+      fadeRange: FadeRange(top: 90, bottom: 80),
       textAlign: TextAlign.left,
       contentAlignment: CrossAxisAlignment.start,
       activeHighlightColor: Colors.white,

@@ -2468,19 +2468,17 @@ class _StaticBlurredLinesPainter extends CustomPainter {
           sigmaAnimating = true;
         }
       }
-      // Lines adjacent to the switch (enter/exit neighbours) draw
-      // directly with the exact sigma while it animates: cached
-      // bitmaps at quantized sigma made their de-blur change in
-      // sudden steps instead of a smooth gradient, hiding the
-      // "next line clears first" phase. Far lines keep the bitmap
-      // cache (sigma quantized to 0.05 steps) so the wave does
-      // not re-run a saveLayer blur for every line each frame.
+      // While sigma animates during a switch, draw directly with
+      // the exact sigma: cached bitmaps at quantized sigma made
+      // the de-blur change in sudden steps instead of a smooth
+      // gradient, hiding the "next line clears first" phase and
+      // breaking the wave rhythm. Static lines still use the
+      // bitmap cache. Trade-off: animated lines re-run a
+      // saveLayer blur each frame; the cache bound and static
+      // path are unchanged.
       // Quantize here too so the cached bitmap bounds match the
       // sigma it was rendered with.
-      final nearSwitch =
-          distance <= 1 ||
-          (waveParams != null && (index - waveParams!.exitIndex).abs() <= 1);
-      final cached = sigmaAnimating && nearSwitch
+      final cached = sigmaAnimating
           ? null
           : obtainSigma((sigma * 20).round() / 20);
       if (cached != null) {

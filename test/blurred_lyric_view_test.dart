@@ -109,7 +109,7 @@ void main() {
     expect(painter().layout.getLineHeight(false, 348), distantHeight);
   });
 
-  testWidgets('换句波浪动画期间远行模糊命中位图缓存', (tester) async {
+  testWidgets('换句波浪动画期间动画行直绘、静止后走位图缓存', (tester) async {
     final controller = fl.LyricController();
     addTearDown(controller.dispose);
     controller.loadLyricModel(_model(translation: true));
@@ -132,13 +132,18 @@ void main() {
 
     hits = 0;
     creates = 0;
-    // Sequential switch: far-line sigma interpolates during the wave.
+    // Sequential switch: sigma interpolates during the wave and
+    // animated lines draw directly, bypassing the bitmap cache so
+    // the blur gradient stays smooth instead of stepping.
     controller.setProgress(const Duration(seconds: 21));
-    for (var frame = 0; frame < 20; frame++) {
+    for (var frame = 0; frame < 10; frame++) {
       await tester.pump(const Duration(milliseconds: 32));
     }
     expect(controller.activeIndexNotifiter.value, 5);
+    expect(creates, 0);
+    expect(hits, 0);
+    // Once the wave settles, static lines use the cache again.
+    await tester.pumpAndSettle();
     expect(creates, greaterThan(0));
-    expect(hits, greaterThan(0));
   }, variant: TargetPlatformVariant.only(TargetPlatform.android));
 }
