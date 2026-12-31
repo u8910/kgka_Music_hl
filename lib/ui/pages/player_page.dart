@@ -3001,6 +3001,11 @@ class _LyricViewportState extends State<_LyricViewport>
   late final _PlayerLyricController _lyricController;
   late final Ticker _ticker;
 
+  // Top fade starts 24dp below the viewport top, matching the
+  // KA lyric edition's default-mode boundary; the bottom of this
+  // viewport is the visible edge (no clipping), so no bottom inset.
+  final ValueNotifier<double> _fadeTopInset = ValueNotifier<double>(24);
+
   @override
   void initState() {
     super.initState();
@@ -3045,6 +3050,7 @@ class _LyricViewportState extends State<_LyricViewport>
   void dispose() {
     widget.player.removeListener(_syncTicker);
     _ticker.dispose();
+    _fadeTopInset.dispose();
     _lyricController.dispose();
     super.dispose();
   }
@@ -3194,6 +3200,7 @@ class _LyricViewportState extends State<_LyricViewport>
       onTapJumpConsumed: _lyricController.clearTapJump,
       isSnapPending: () => _lyricController.snapPending,
       onSnapConsumed: _lyricController.clearSnap,
+      fadeTopInsetListenable: _fadeTopInset,
       controller: _lyricController,
       playing: widget.player.isPlaying,
       onEmptyTap: widget.onEmptyTap,

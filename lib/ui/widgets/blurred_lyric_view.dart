@@ -34,6 +34,8 @@ class BlurredLyricView extends StatefulWidget {
     this.style,
     this.maxBlurSigma = 6.0,
     this.blurStep = 1.4,
+    this.fadeBottomInsetListenable,
+    this.fadeTopInsetListenable,
   });
 
   final LyricController controller;
@@ -67,6 +69,19 @@ class BlurredLyricView extends StatefulWidget {
 
   /// 每远离当前行一行时增加的模糊强度。
   final double blurStep;
+
+  /// Px clipped off the viewport bottom by the caller
+  /// (default lyric mode). The bottom fade ends at the visible
+  /// clip edge instead of the hidden viewport bottom, so lines
+  /// dissolve before the boundary instead of being cut by it.
+  /// Fullscreen passes 0 / null and is unchanged.
+  final ValueListenable<double>? fadeBottomInsetListenable;
+
+  /// Px clipped off the viewport top by the caller
+  /// (default lyric mode moves its top boundary down a bit).
+  /// The top fade starts at that visible clip edge instead of
+  /// the viewport top. Fullscreen settles at 0, unchanged.
+  final ValueListenable<double>? fadeTopInsetListenable;
 
   /// 仅用于 Debug/测试观测绘制次数与模糊缓存命中，Release/Profile 中完全剥离。
   @visibleForTesting
@@ -176,6 +191,8 @@ class _BlurredLyricViewState extends State<BlurredLyricView>
       scrollYNotifier,
       controller.isSelectingNotifier,
       _wave,
+      ?widget.fadeBottomInsetListenable,
+      ?widget.fadeTopInsetListenable,
     ]);
     _activeRepaintListenable = Listenable.merge([
       controller.activeIndexNotifiter,
@@ -183,6 +200,8 @@ class _BlurredLyricViewState extends State<BlurredLyricView>
       scrollYNotifier,
       controller.isSelectingNotifier,
       _wave,
+      ?widget.fadeBottomInsetListenable,
+      ?widget.fadeTopInsetListenable,
     ]);
   }
 
@@ -682,7 +701,10 @@ class _BlurredLyricViewState extends State<BlurredLyricView>
     if (widget.controller != oldWidget.controller) {
       _highlightState.reset();
     }
-    if (widget.controller != oldWidget.controller) {
+    if (widget.controller != oldWidget.controller ||
+        widget.fadeBottomInsetListenable !=
+            oldWidget.fadeBottomInsetListenable ||
+        widget.fadeTopInsetListenable != oldWidget.fadeTopInsetListenable) {
       _rebuildRepaintListenables();
     }
     if (widget.playing != oldWidget.playing) _scheduleResume();
@@ -847,6 +869,9 @@ class _BlurredLyricViewState extends State<BlurredLyricView>
                       textPainterCache: _textPainterCache,
                       fadeShaderCache: _fadeShaderCache,
                       highlightState: _highlightState,
+                      fadeBottomInsetListenable:
+                          widget.fadeBottomInsetListenable,
+                      fadeTopInsetListenable: widget.fadeTopInsetListenable,
                       onShowLineRectsChange: _handleShowLineRectsChange,
                       onAnchorIndexChange: _handleAnchorIndexChange,
                     ),
@@ -873,6 +898,9 @@ class _BlurredLyricViewState extends State<BlurredLyricView>
                       textPainterCache: _textPainterCache,
                       fadeShaderCache: _fadeShaderCache,
                       highlightState: _highlightState,
+                      fadeBottomInsetListenable:
+                          widget.fadeBottomInsetListenable,
+                      fadeTopInsetListenable: widget.fadeTopInsetListenable,
                     ),
                     size: lyricSize,
                   ),
@@ -1116,7 +1144,12 @@ bool _stylesEquivalent(LyricStyle? a, LyricStyle? b) {
 }
 
 ({double top, double topStart, double bottom, double bottomEnd})?
-_resolveFadeFractions(FadeRange? fadeRange, double height) {
+_resolveFadeFractions(
+  FadeRange? fadeRange,
+  double height, {
+  double bottomInsetPx = 0,
+  double topInsetPx = 0,
+}) {
   if (fadeRange == null || height <= 0) return null;
   var top = fadeRange.top;
   var bottom = fadeRange.bottom;
@@ -1124,8 +1157,12 @@ _resolveFadeFractions(FadeRange? fadeRange, double height) {
   if (bottom > 1) bottom = bottom / height;
   top = top.clamp(0.0, 1.0).toDouble();
   bottom = bottom.clamp(0.0, 1.0).toDouble();
-  const bottomEnd = 1.0;
-  const topStart = 0.0;
+  // Bottom fade ends at the visible clip edge (height -
+  // inset), not the hidden viewport bottom.
+  final bottomEnd = (1 - bottomInsetPx / height).clamp(0.0, 1.0).toDouble();
+  // Top fade starts at the visible clip edge (top inset),
+  // so the default-mode top boundary sits lower.
+  final topStart = (topInsetPx / height).clamp(0.0, 1.0).toDouble();
   if (top <= 0 && bottom <= 0) return null;
   return (top: top, topStart: topStart, bottom: bottom, bottomEnd: bottomEnd);
 }
@@ -2227,6 +2264,8 @@ class _StaticBlurredLinesPainter extends CustomPainter {
     required this.textPainterCache,
     required this.fadeShaderCache,
     required this.highlightState,
+    this.fadeBottomInsetListenable,
+    this.fadeTopInsetListenable,
     required this.onShowLineRectsChange,
     required this.onAnchorIndexChange,
   }) : super(repaint: repaint);
@@ -2247,6 +2286,8 @@ class _StaticBlurredLinesPainter extends CustomPainter {
   final _StyledTextPainterCache textPainterCache;
   final _FadeShaderCache fadeShaderCache;
   final _HighlightState highlightState;
+  final ValueListenable<double>? fadeBottomInsetListenable;
+  final ValueListenable<double>? fadeTopInsetListenable;
   final void Function(Map<int, Rect>) onShowLineRectsChange;
   final void Function(int) onAnchorIndexChange;
 
@@ -2409,6 +2450,7 @@ class _StaticBlurredLinesPainter extends CustomPainter {
       final focusP = choreo == null
           ? 1.0
           : waveParams!.focusProgress(waveAnimation.value);
+      var sigmaAnimating = false;
       if (choreo != null && focusP < 1.0) {
         final oldDistance = (index - waveParams!.exitIndex).abs();
         final sigmaOld = _blurSigmaForDistance(
@@ -2418,20 +2460,29 @@ class _StaticBlurredLinesPainter extends CustomPainter {
         );
         if ((sigmaOld - sigma).abs() > 0.01) {
           sigma = sigmaOld + (sigma - sigmaOld) * focusP;
+          sigmaAnimating = true;
         }
         final alphaOld = _blurAlphaForDistance(oldDistance);
         if ((alphaOld - lineAlpha).abs() > 0.01) {
           lineAlpha = alphaOld + (lineAlpha - alphaOld) * focusP;
+          sigmaAnimating = true;
         }
       }
-      // Animated sigma still goes through the bitmap cache: the
-      // cache quantizes sigma to 0.05 steps, fine enough that the
-      // blur gradient shows no visible stepping (alpha also
-      // interpolates smoothly on top), while most frames hit an
-      // existing bitmap instead of re-running a saveLayer blur
-      // for every far line. Quantize here too so the cached
-      // bitmap bounds match the sigma it was rendered with.
-      final cached = obtainSigma((sigma * 20).round() / 20);
+      // Lines adjacent to the switch (enter/exit neighbours) draw
+      // directly with the exact sigma while it animates: cached
+      // bitmaps at quantized sigma made their de-blur change in
+      // sudden steps instead of a smooth gradient, hiding the
+      // "next line clears first" phase. Far lines keep the bitmap
+      // cache (sigma quantized to 0.05 steps) so the wave does
+      // not re-run a saveLayer blur for every line each frame.
+      // Quantize here too so the cached bitmap bounds match the
+      // sigma it was rendered with.
+      final nearSwitch =
+          distance <= 1 ||
+          (waveParams != null && (index - waveParams!.exitIndex).abs() <= 1);
+      final cached = sigmaAnimating && nearSwitch
+          ? null
+          : obtainSigma((sigma * 20).round() / 20);
       if (cached != null) {
         canvas.drawImageRect(
           cached.image,
@@ -2563,7 +2614,12 @@ class _StaticBlurredLinesPainter extends CustomPainter {
       return;
     }
 
-    final fade = _resolveFadeFractions(style.fadeRange, size.height);
+    final fade = _resolveFadeFractions(
+      style.fadeRange,
+      size.height,
+      bottomInsetPx: fadeBottomInsetListenable?.value ?? 0,
+      topInsetPx: fadeTopInsetListenable?.value ?? 0,
+    );
     if (fade == null) {
       canvas.save();
       canvas.clipRect(viewportRect);
@@ -2694,7 +2750,9 @@ class _StaticBlurredLinesPainter extends CustomPainter {
         oldDelegate.maxBlurSigma != maxBlurSigma ||
         oldDelegate.blurStep != blurStep ||
         !identical(oldDelegate.waveParams, waveParams) ||
-        oldDelegate.devicePixelRatio != devicePixelRatio) {
+        oldDelegate.devicePixelRatio != devicePixelRatio ||
+        oldDelegate.fadeBottomInsetListenable != fadeBottomInsetListenable ||
+        oldDelegate.fadeTopInsetListenable != fadeTopInsetListenable) {
       return true;
     }
     if (!style.enableSwitchAnimation) {
@@ -2725,6 +2783,8 @@ class _ActiveLyricPainter extends LyricPainter {
     required this.textPainterCache,
     required this.fadeShaderCache,
     required this.highlightState,
+    this.fadeBottomInsetListenable,
+    this.fadeTopInsetListenable,
   }) : _repaint = repaint,
        super(
          playIndex: activeIndexListenable.value,
@@ -2747,6 +2807,8 @@ class _ActiveLyricPainter extends LyricPainter {
   final _StyledTextPainterCache textPainterCache;
   final _FadeShaderCache fadeShaderCache;
   final _HighlightState highlightState;
+  final ValueListenable<double>? fadeBottomInsetListenable;
+  final ValueListenable<double>? fadeTopInsetListenable;
   final _WaveParams? waveParams;
   final Animation<double> waveAnimation;
   final double blurStep;
@@ -2906,7 +2968,12 @@ class _ActiveLyricPainter extends LyricPainter {
       targetCanvas.restore();
     }
 
-    final fade = _resolveFadeFractions(style.fadeRange, size.height);
+    final fade = _resolveFadeFractions(
+      style.fadeRange,
+      size.height,
+      bottomInsetPx: fadeBottomInsetListenable?.value ?? 0,
+      topInsetPx: fadeTopInsetListenable?.value ?? 0,
+    );
     if (fade != null) {
       // Same physical-pixel snapping as the static layer so both
       // layers share one fade boundary (no seam between layers).
