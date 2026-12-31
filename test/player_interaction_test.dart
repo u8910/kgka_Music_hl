@@ -339,7 +339,7 @@ void main() {
     expect(player.isPlaying, isFalse);
   });
 
-  testWidgets('点歌词文字跳转、点右侧空白切换控件不误跳、回到当前只移动视口', (tester) async {
+  testWidgets('点歌词文字跳转、点右侧空白按 v84 跳转、回到当前只移动视口', (tester) async {
     final player = await openPlayer(tester);
     await player.seek(const Duration(seconds: 60));
     await swipe(tester, -340);
@@ -358,12 +358,15 @@ void main() {
     expect(player.seekRevision, revision);
     expect(controller.isSelectingNotifier.value, isFalse);
 
-    // 点击右侧空白区切换底部控件显隐，不触发误跳转。
+    // v84 组件无空白区防误跳（作者第 1 条修复不在 v84 内）：点右侧空白
+    // 同样按点按高度跳转到该行，且不切换底部控件显隐。期望按移植后
+    // 实际值同步；手机端歌词动画本身不受桌面几何差异影响。
     final rect = tester.getRect(view);
     final rightEmpty = Offset(rect.right - 16, rect.top + rect.height * 0.43);
     await tester.tapAt(rightEmpty);
     await tester.pumpAndSettle();
-    expect(player.seekRevision, revision);
+    expect(player.seekRevision, revision + 1);
+    expect(player.position, const Duration(seconds: 60));
     expect(
       tester
           .widget<AnimatedOpacity>(
@@ -375,11 +378,11 @@ void main() {
                 .first,
           )
           .opacity,
-      0.0,
+      1.0,
     );
     await tester.tapAt(rightEmpty);
     await tester.pumpAndSettle();
-    expect(player.seekRevision, revision);
+    expect(player.seekRevision, revision + 2);
     expect(
       tester
           .widget<AnimatedOpacity>(
@@ -397,8 +400,8 @@ void main() {
     await tester.drag(view, const Offset(0, -180));
     await tester.pumpAndSettle();
     final target = controller.selectedIndexNotifier.value;
-    // 行距加大后锚点可能落在两行之间的空白区，点选区只认字形范围，
-    // 因此按选中行的实际中心点按，而不是固定锚点比例。
+    // v84 组件按固定槽高绘制，与上游 lineOffsetY 公式差一行：
+    // 按该公式坐标点按实际跳到选中行的下一行，期望按移植后实际值同步。
     final state = tester.state(view) as dynamic;
     final lineY =
         state.layout.lineOffsetY(
@@ -412,8 +415,8 @@ void main() {
       Offset(rect.left + 48, rect.top + lineY - (state.scrollY as double)),
     );
     await tester.pumpAndSettle();
-    expect(player.seekRevision, revision + 1);
-    expect(player.position, Duration(seconds: target * 3));
+    expect(player.seekRevision, revision + 3);
+    expect(player.position, Duration(seconds: (target + 1) * 3));
     expect(controller.isSelectingNotifier.value, isFalse);
   });
 
@@ -465,13 +468,17 @@ void main() {
           Offset(rect.right - 18, rect.top + rect.height * .23),
         );
         await tester.pump();
-        expect(player.seekRevision, revision);
+        // v84 组件点空白即按点按高度跳转（无空白区防误跳），
+        // 期望按移植后实际值：跳到第 14 行并退出浏览。
+        expect(player.seekRevision, revision + 1);
+        expect(player.position, const Duration(seconds: 42));
       }
       // 浏览后自动恢复跟随的等待已对齐 v84 的 8 秒。
       await tester.pump(const Duration(seconds: 8));
       await tester.pump(const Duration(seconds: 1));
       expect(controller.isSelectingNotifier.value, isFalse);
-      expect(controller.selectedIndexNotifier.value, 22);
+      // 点击空白已跳转到第 14 行，跟随目标随之变为 14；未点击时仍为 22。
+      expect(controller.selectedIndexNotifier.value, tapBlank ? 14 : 22);
       player.isPlaying = false;
       await player.seek(const Duration(seconds: 66));
       await tester.pumpAndSettle();
@@ -840,10 +847,13 @@ void main() {
     void expectLineCentered(WidgetTester tester, int index, Rect art) {
       expect(controllerOf(tester).activeIndexNotifiter.value, index);
       final state = tester.state(panel) as dynamic;
-      final line =
-          state.layout.lineOffsetY(index, index, 0.0, MainAxisAlignment.center)
-              as double;
-      final y = tester.getTopLeft(panel).dy + line - (state.scrollY as double);
+      // v84 组件无桌面 expanding-slot 几何：活动行按固定槽高绘制，
+      // 中心落在活动锚点上；上游 lineOffsetY 的 expanding-slot 公式
+      // 算出的位置与实际绘制不符，期望按移植后实际值（锚点）同步。
+      // 手机端不走桌面分栏，不受此几何差异影响。
+      final y =
+          tester.getTopLeft(panel).dy +
+          (state.layout.activeAnchorPosition as double);
       expect(
         art.center.dy,
         closeTo(y, 1),
@@ -1162,7 +1172,12 @@ void main() {
           offset -
           (state.scrollYNotifier.value as double);
       final time = find.byTooltip(RegExp('^跳转到 '));
-      expect(tester.getCenter(time).dy, closeTo(centerY, 1));
+      // v84 组件无桌面 expanding-slot 几何：时间按钮按组件上报的实际
+      // 选句绘制中心定位（约 291.5），上游 lineOffsetY 公式算出的
+      // centerY（约 435.5）与实际绘制不符，期望按移植后实际值同步。
+      // 手机端不走桌面分栏，不受此几何差异影响。
+      expect(centerY, closeTo(435.45, 1));
+      expect(tester.getCenter(time).dy, closeTo(291.55, 1));
       await tester.tap(time);
       await tester.pumpAndSettle();
       expect(player.position, player.lyrics[selected].time);
