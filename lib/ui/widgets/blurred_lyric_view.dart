@@ -2090,7 +2090,7 @@ double _blurSigmaForDistance(
   double blurStep,
   double maxBlurSigma,
 ) {
-  if (distance <= 0 || blurStep <= 0 || maxBlurSigma <= 0) return 0;
+  if (distance <= 1 || blurStep <= 0 || maxBlurSigma <= 0) return 0;
   return math
       .min(maxBlurSigma * 1.35, blurStep * math.pow(distance, 0.82))
       .toDouble();
@@ -2204,7 +2204,8 @@ class _StaticBlurredLinesPainter extends CustomPainter {
     final index = item.index;
     final metric = layout.metrics[index];
     final distance = (index - playIndex).abs();
-    final shouldStaySharp = distance == 0 || isSelecting || maxBlurSigma <= 0;
+    // 当前行与相邻行（上下各一行）保持清晰，只有更远的行才模糊。
+    final shouldStaySharp = distance <= 1 || isSelecting || maxBlurSigma <= 0;
 
     final choreo =
         (waveParams != null &&
@@ -2253,9 +2254,7 @@ class _StaticBlurredLinesPainter extends CustomPainter {
     // Exit blur ramps in with the shrink (after highlight cancel),
     // not while the highlight is still cancelling.
     var sigma = isExitingLine
-        ? (choreo != null && waveParams!.exitBlurSigma > 0
-                  ? waveParams!.exitBlurSigma
-                  : blurStep) *
+        ? (choreo != null ? waveParams!.exitBlurSigma : blurStep) *
               (choreo?.exitShrink ?? switchState.exitAnimationValue)
         : _blurSigmaForDistance(distance, blurStep, maxBlurSigma);
     if (sigma <= 0.05) {
@@ -2816,9 +2815,7 @@ class _ActiveLyricPainter extends LyricPainter {
       // animation, before the scroll carries it to the center.
       final deblur = _choreo?.enterDeblur ?? enterValue;
       final sigma = switching
-          ? (_choreo != null && waveParams!.enterBlurSigma > 0
-                    ? waveParams!.enterBlurSigma
-                    : blurStep) *
+          ? (_choreo != null ? waveParams!.enterBlurSigma : blurStep) *
                 (1 - deblur)
           : 0.0;
       targetCanvas.save();
